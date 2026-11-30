@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::{Language, default_signature};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
-use lsdocs_plugin_sdk::protocol::{InitializeParams, SiteInfo};
+use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run_transform_in};
 use serde_json::json;
 
@@ -298,9 +298,9 @@ async fn documents_a_package_with_references() {
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
-            site: SiteInfo {
+            project: ProjectInfo {
                 root: Some(dir.to_string_lossy().into_owned()),
-                ..SiteInfo::default()
+                ..ProjectInfo::default()
             },
             ..InitializeParams::default()
         },
