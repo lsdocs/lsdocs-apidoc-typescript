@@ -13,11 +13,15 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/lsdocs/lsdocs-apidoc-typescript"
 
 [workspace.dependencies]
-lsdocs-plugin-sdk = { git = "https://github.com/lsdocs/lsdocs-plugin-sdk", branch = "main", version = "0.1.0" }
+lsdocs-plugin-sdk = { git = "https://github.com/lsdocs/lsdocs-plugin-sdk", branch = "feat/hook-api", version = "0.1.0" }
 lsdocs-parser-markdown = { git = "https://github.com/lsdocs/lsdocs-markdown", branch = "main", version = "0.1.0", default-features = false, features = ["myst"] }
 lsdocs-parser-rst = { git = "https://github.com/lsdocs/lsdocs-rst", branch = "main", version = "0.1.0" }
-lsdocs-apidoc = { git = "https://github.com/lsdocs/lsdocs-apidoc", branch = "main", version = "0.1.0" }
-lsdocs-apidoc-plugin = { git = "https://github.com/lsdocs/lsdocs-apidoc", branch = "main", version = "0.1.0" }
+# The SDK the test parsers build against (its `main` branch) while the
+# plugin tracks the hook API branch: the tests run those parsers through
+# it. Drop it once the plugin is back on `main`.
+lsdocs-plugin-sdk-main = { package = "lsdocs-plugin-sdk", git = "https://github.com/lsdocs/lsdocs-plugin-sdk", branch = "main", version = "0.1.0" }
+lsdocs-apidoc = { git = "https://github.com/lsdocs/lsdocs-apidoc", branch = "refactor/declare-hooks", version = "0.1.0" }
+lsdocs-apidoc-plugin = { git = "https://github.com/lsdocs/lsdocs-apidoc", branch = "refactor/declare-hooks", version = "0.1.0" }
 
 serde = { version = "1.0.229", features = ["derive"] }
 # The oxc TypeScript parser: breaking changes in every minor release, so
