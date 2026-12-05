@@ -505,6 +505,7 @@ dependencies = [
  "lsdocs-parser-markdown",
  "lsdocs-parser-rst",
  "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api)",
+ "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main)",
  "oxc_allocator",
  "oxc_ast",
  "oxc_parser",

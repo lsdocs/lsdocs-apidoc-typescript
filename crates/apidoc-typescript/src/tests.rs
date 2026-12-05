@@ -6,7 +6,7 @@ use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::{Language, default_signature};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_transform_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
 use serde_json::json;
 
 use super::extract::{Entry, clean, extract};
@@ -306,7 +306,7 @@ async fn documents_a_package_with_references() {
         },
         json!({"paths": [{"path": "src/index.ts", "module": "shapes"}]}),
     );
-    let declared = plugin.capabilities_for(&init).syntax;
+    let declared = declared_syntax(&plugin, &init);
     let (guide, diagnostics) =
         lsdocs_parser_markdown::myst::parse_with_syntax("guide.md", page, &declared);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -314,11 +314,11 @@ async fn documents_a_package_with_references() {
         &plugin,
         &init,
         vec![
-            lsdocs_parser_markdown::myst::plugin(),
-            lsdocs_parser_rst::plugin(),
+            bridged(lsdocs_parser_markdown::myst::plugin(), &init),
+            bridged(lsdocs_parser_rst::plugin(), &init),
         ],
     );
-    let out = run_transform_in(&plugin, &ctx, vec![guide]).await.unwrap();
+    let out = run_hooks_in(&plugin, &ctx, vec![guide]).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     for (doc, diagnostics) in &out {
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
@@ -381,4 +381,69 @@ async fn documents_a_package_with_references() {
         |n| matches!(n, Node::Section(s) if s.id.as_deref() == Some("js.shapes.Circle.hidden"))
     ));
     assert_eq!(TypeScript.domain(), "js");
+}
+
+/// `value` in the protocol types of another SDK build, through its wire
+/// form. The test parsers build against the SDK's `main` branch, whose
+/// protocol crate is not the one the plugin builds against while it
+/// tracks the hook API branch; the wire form is the same. Drop this (and
+/// `bridged`, `Bridge`) once the plugin is back on `main`.
+fn wire<T: serde::Serialize, U: serde::de::DeserializeOwned>(value: &T) -> U {
+    serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
+}
+
+/// A parser plugin built against the SDK's `main` branch, served as a
+/// parser of this SDK: `parse` requests go to it through their wire form,
+/// with the setup `init` (as `context_with_parsers` gives its parsers).
+struct Bridge {
+    plugin: lsdocs_plugin_sdk_main::Plugin,
+    setup: lsdocs_plugin_sdk_main::Setup,
+}
+
+impl lsdocs_plugin_sdk::Parser for Bridge {
+    fn extensions(&self) -> Vec<String> {
+        self.plugin
+            .capabilities()
+            .parse
+            .map(|parse| parse.extensions)
+            .unwrap_or_default()
+    }
+
+    async fn parse(
+        &self,
+        params: lsdocs_plugin_sdk::protocol::ParseParams,
+        _ctx: &lsdocs_plugin_sdk::Context,
+    ) -> lsdocs_plugin_sdk::PluginResult<lsdocs_plugin_sdk::protocol::ParseResult> {
+        let ctx = lsdocs_plugin_sdk_main::testing::context(&self.setup);
+        let result = self
+            .plugin
+            .parse(wire(&params), &ctx)
+            .await
+            .map_err(|e| lsdocs_plugin_sdk::PluginError::new(e.to_string()))?;
+        Ok(wire(&result))
+    }
+}
+
+fn bridged(
+    plugin: lsdocs_plugin_sdk_main::Plugin,
+    init: &lsdocs_plugin_sdk::Setup,
+) -> lsdocs_plugin_sdk::Plugin {
+    let name = plugin.info().name;
+    let setup =
+        lsdocs_plugin_sdk_main::Setup::with_settings(wire(&init.params), init.settings.clone());
+    lsdocs_plugin_sdk::Plugin::new(name, "0").parser(Bridge { plugin, setup })
+}
+
+/// The directives and roles `plugin` defines for `init`, as the parsers
+/// (built against the SDK's `main` branch) take them.
+fn declared_syntax(
+    plugin: &lsdocs_plugin_sdk::Plugin,
+    init: &lsdocs_plugin_sdk::Setup,
+) -> lsdocs_plugin_sdk_main::protocol::Syntax {
+    let defines = serde_json::to_value(plugin.capabilities_for(init).defines).unwrap();
+    serde_json::from_value(json!({
+        "directives": defines["directives"],
+        "roles": defines["roles"],
+    }))
+    .unwrap()
 }
