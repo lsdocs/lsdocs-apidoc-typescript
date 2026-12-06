@@ -30,9 +30,9 @@ dependencies = [
 
 [[package]]
 name = "anstyle"
-version = "1.0.14"
+version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "ar_archive_writer"
@@ -84,9 +84,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.11.3"
+version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f0e023adb368345ce0ca6cdfc0f24a06554468d0e8503e14a0841de79bfa69"
+checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -225,9 +225,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.15"
+version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
 name = "futures-core"
@@ -271,9 +271,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
 ]
@@ -480,7 +480,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=refactor%2Fdeclare-hooks#7d700ba344e25c11c790af74843264d0b76c9611"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#bb0ede572174a307587513af49884146627e34fa"
 dependencies = [
  "serde",
 ]
@@ -488,10 +488,10 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=refactor%2Fdeclare-hooks#7d700ba344e25c11c790af74843264d0b76c9611"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#bb0ede572174a307587513af49884146627e34fa"
 dependencies = [
  "lsdocs-apidoc",
- "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api)",
+ "lsdocs-plugin-sdk",
  "serde",
  "serde_json",
 ]
@@ -504,8 +504,7 @@ dependencies = [
  "lsdocs-apidoc-plugin",
  "lsdocs-parser-markdown",
  "lsdocs-parser-rst",
- "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api)",
- "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main)",
+ "lsdocs-plugin-sdk",
  "oxc_allocator",
  "oxc_ast",
  "oxc_parser",
@@ -527,7 +526,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-markdown"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#17a4c3af66ad2cee22712a0358be219ad5d3a754"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#16e7df2a7b05f05b4b98500b98c35f9921e4d7c6"
 dependencies = [
  "lsdocs-parser-myst",
 ]
@@ -535,9 +534,9 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-myst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#17a4c3af66ad2cee22712a0358be219ad5d3a754"
+source = "git+https://github.com/lsdocs/lsdocs-markdown?branch=main#16e7df2a7b05f05b4b98500b98c35f9921e4d7c6"
 dependencies = [
- "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main)",
+ "lsdocs-plugin-sdk",
  "markdown-it-rs",
  "serde-saphyr",
  "serde_json",
@@ -547,9 +546,9 @@ dependencies = [
 [[package]]
 name = "lsdocs-parser-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#27648523b93e6bef731cda56f0b40912ec3ec2b7"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#cb3b5cd777e2417590b6ba7a255e45689ed32894"
 dependencies = [
- "lsdocs-plugin-sdk 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main)",
+ "lsdocs-plugin-sdk",
  "lsdocs-rst",
  "serde_json",
 ]
@@ -557,23 +556,10 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#0f19801a9f161fc5246666602f3e64ebaf3b6e11"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#bbe2b427733e3c010e609971aa9bacff8752c5c7"
 dependencies = [
- "lsdocs-protocol 0.1.0 (git+https://github.com/lsdocs/lsdocs-protocol?branch=feat%2Fhook-graph)",
- "lsdocs-rpc 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api)",
- "serde",
- "serde_json",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "lsdocs-plugin-sdk"
-version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e977c84c8a9fea1d7119f538680e111b713b1718"
-dependencies = [
- "lsdocs-protocol 0.1.0 (git+https://github.com/lsdocs/lsdocs-protocol?branch=main)",
- "lsdocs-rpc 0.1.0 (git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main)",
+ "lsdocs-protocol",
+ "lsdocs-rpc",
  "serde",
  "serde_json",
  "tokio",
@@ -583,19 +569,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=feat%2Fhook-graph#dd54d95b321780a750dc96d2ba84ab79204a2964"
-dependencies = [
- "lsdocs-doctree",
- "rmp-serde",
- "serde",
- "serde_bytes",
- "serde_json",
-]
-
-[[package]]
-name = "lsdocs-protocol"
-version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#04f7605a8328dcf57c1684fd8298a23bb92d8a1c"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#a0761c5b8aaf01d5aad55e1f47d5ecc34c0f9543"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -607,12 +581,12 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=feat%2Fhook-api#0f19801a9f161fc5246666602f3e64ebaf3b6e11"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#bbe2b427733e3c010e609971aa9bacff8752c5c7"
 dependencies = [
  "bytes",
  "futures-util",
  "libc",
- "lsdocs-protocol 0.1.0 (git+https://github.com/lsdocs/lsdocs-protocol?branch=feat%2Fhook-graph)",
+ "lsdocs-protocol",
  "rmp",
  "rmp-serde",
  "serde",
@@ -624,28 +598,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "lsdocs-rpc"
-version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#e977c84c8a9fea1d7119f538680e111b713b1718"
-dependencies = [
- "bytes",
- "futures-util",
- "libc",
- "lsdocs-protocol 0.1.0 (git+https://github.com/lsdocs/lsdocs-protocol?branch=main)",
- "rmp",
- "rmp-serde",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "lsdocs-rst"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#27648523b93e6bef731cda56f0b40912ec3ec2b7"
+source = "git+https://github.com/lsdocs/lsdocs-rst?branch=main#cb3b5cd777e2417590b6ba7a255e45689ed32894"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -681,9 +636,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mio"
@@ -1002,9 +957,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "potential_utf"
@@ -1106,9 +1061,9 @@ dependencies = [
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "rustc_version"
@@ -1390,9 +1345,9 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "1.2.1+spec-1.1.0"
+version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5755c51863cdac711f1956baf8eb9588e060755f7d3c4c979e70ea1e1f32cd7"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap",
  "serde_core",
@@ -1414,9 +1369,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]

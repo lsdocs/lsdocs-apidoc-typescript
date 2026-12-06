@@ -24,6 +24,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 lsdocs-parser-rst.workspace = true
-lsdocs-plugin-sdk-main.workspace = true
 lsdocs-parser-markdown.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
