@@ -396,3 +396,133 @@ fn declared_syntax(
     }))
     .unwrap()
 }
+
+#[test]
+fn declares_hooks() {
+    assert_declares(
+        &plugin(),
+        "js",
+        &[
+            "function",
+            "method",
+            "class",
+            "interface",
+            "type",
+            "enum",
+            "data",
+            "attribute",
+            "namespace",
+        ],
+        &[
+            "func",
+            "meth",
+            "class",
+            "interface",
+            "type",
+            "enum",
+            "attr",
+            "data",
+            "mod",
+            "obj",
+        ],
+    );
+}
+
+/// Asserts the hooks and definitions `plugin` declares: the framework's
+/// `collect`, `generate` and `apply` for `domain`, with its object
+/// directives `objects` and roles `roles`.
+fn assert_declares(
+    plugin: &lsdocs_plugin_sdk::Plugin,
+    domain: &str,
+    objects: &[&str],
+    roles: &[&str],
+) {
+    let setup = lsdocs_plugin_sdk::testing::setup(
+        plugin,
+        lsdocs_plugin_sdk::protocol::InitializeParams::default(),
+    );
+    let capabilities = plugin.capabilities_for(&setup);
+    let directives: Vec<String> = objects
+        .iter()
+        .chain(&["module", "currentmodule"])
+        .map(|d| format!("{domain}:{d}"))
+        .collect();
+    let describing: Vec<serde_json::Value> =
+        directives.iter().map(|d| json!({"directive": d})).collect();
+    let described = json!({"collection": {
+        "name": format!("apidoc-{domain}-described"),
+        "shape": {"record": {"path": {"list": "string"}, "kind": "any"}}
+    }});
+    let index = json!({"collection": {
+        "name": format!("apidoc-{domain}-index"),
+        "shape": {"record": {"index": "any", "items": "any"}}
+    }});
+    let link_targets = json!({"collection": {
+        "name": "link-targets",
+        "shape": {"record": {
+            "domain": "string",
+            "kind": "string",
+            "name": "string",
+            "target": "target",
+            "title": {"optional": "inline"},
+            "priority": {"optional": "integer"}
+        }}
+    }});
+    let mut applying = describing.clone();
+    applying.push(json!({"directive": format!("{domain}:auto")}));
+    applying.push(json!({"role": format!("{domain}:*")}));
+    applying.extend(roles.iter().map(|r| json!({"role": r})));
+    applying.extend([
+        json!({"node": "custom:api-item"}),
+        index.clone(),
+        json!({"documents": {}}),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&capabilities.hooks).unwrap(),
+        json!([
+            {
+                "id": "collect",
+                "scope": "document",
+                "stage": "structure",
+                "reads": describing,
+                "writes": [described]
+            },
+            {
+                "id": "generate",
+                "scope": "project",
+                "stage": "structure",
+                "reads": [described],
+                "writes": [index, link_targets, {"documents": {}}]
+            },
+            {
+                "id": "apply",
+                "scope": "document",
+                "stage": "resolve",
+                "reads": applying,
+                "writes": [{"node": "*"}]
+            }
+        ])
+    );
+    assert!(capabilities.cache.is_some());
+    let defines = serde_json::to_value(&capabilities.defines).unwrap();
+    assert_eq!(
+        defines["nodes"],
+        json!([
+            {"name": "custom:api-item", "override": true},
+            {"name": "custom:api-kind", "override": true}
+        ])
+    );
+    let names = |items: &serde_json::Value| -> Vec<String> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut all_directives = directives;
+    all_directives.push(format!("{domain}:auto"));
+    assert_eq!(names(&defines["directives"]), all_directives);
+    let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
+    assert_eq!(names(&defines["roles"]), prefixed);
+}
