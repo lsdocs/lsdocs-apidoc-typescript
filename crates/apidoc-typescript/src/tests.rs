@@ -483,21 +483,21 @@ fn assert_declares(
             {
                 "id": "collect",
                 "scope": "document",
-                "stage": "structure",
+                "stage": "draft",
                 "reads": describing,
                 "writes": [described]
             },
             {
                 "id": "generate",
                 "scope": "project",
-                "stage": "structure",
+                "stage": "draft",
                 "reads": [described],
                 "writes": [index, link_targets, {"documents": {}}]
             },
             {
                 "id": "apply",
                 "scope": "document",
-                "stage": "resolve",
+                "stage": "draft",
                 "reads": applying,
                 "writes": [{"node": "*"}]
             }
