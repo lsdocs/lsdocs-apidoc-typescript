@@ -472,10 +472,7 @@ fn assert_declares(
     applying.push(json!({"directive": format!("{domain}:auto")}));
     applying.push(json!({"role": format!("{domain}:*")}));
     applying.extend(roles.iter().map(|r| json!({"role": r})));
-    applying.extend([
-        json!({"node": "custom:api-item"}),
-        index.clone(),
-    ]);
+    applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
     assert_eq!(
         serde_json::to_value(&capabilities.hooks).unwrap(),
         json!([
