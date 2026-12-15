@@ -472,25 +472,22 @@ fn assert_declares(
     applying.push(json!({"directive": format!("{domain}:auto")}));
     applying.push(json!({"role": format!("{domain}:*")}));
     applying.extend(roles.iter().map(|r| json!({"role": r})));
-    applying.extend([
-        json!({"node": "custom:api-item"}),
-        index.clone(),
-        json!({"documents": {}}),
-    ]);
+    applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
     assert_eq!(
         serde_json::to_value(&capabilities.hooks).unwrap(),
         json!([
             {
                 "id": "collect",
                 "scope": "document",
-                "stage": "draft",
+                "stage": "generate",
+                "priority": 300,
                 "reads": describing,
                 "writes": [described]
             },
             {
                 "id": "generate",
                 "scope": "project",
-                "stage": "draft",
+                "stage": "generate",
                 "reads": [described],
                 "writes": [index, link_targets, {"documents": {}}]
             },
@@ -498,6 +495,7 @@ fn assert_declares(
                 "id": "apply",
                 "scope": "document",
                 "stage": "edit",
+                "priority": 300,
                 "reads": applying,
                 "writes": [{"node": "*"}]
             }
