@@ -188,10 +188,10 @@ fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> O
     let mut docs = BTreeMap::new();
     for comment in &parsed.program.comments {
         if comment.is_jsdoc() {
-            docs.insert(
-                comment.attached_to,
-                clean(&source[comment.span.start as usize..comment.span.end as usize]),
-            );
+            let (start, end) = (comment.span.start as usize, comment.span.end as usize);
+            let text = clean(&source[start..end]);
+            let lines = comment_lines(&source, start, end, &text);
+            docs.insert(comment.attached_to, (text, lines));
         }
     }
     let cx = Cx {
@@ -207,17 +207,74 @@ fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> O
     // A file's first doc comment, if a `@module` / `@packageDocumentation`
     // one, documents the module.
     if let Some(first) = parsed.program.comments.iter().find(|c| c.is_jsdoc()) {
-        let text = clean(&source[first.span.start as usize..first.span.end as usize]);
+        let (start, end) = (first.span.start as usize, first.span.end as usize);
+        let text = clean(&source[start..end]);
         if text.contains("@packageDocumentation")
             || text.contains("@module")
             || text.contains("@file")
             || text.contains("@fileoverview")
         {
-            item.docs = Some(strip_module_tags(&text));
+            let docs = strip_module_tags(&text);
+            item.docs_lines = comment_lines(&source, start, end, &docs);
+            item.docs = Some(docs);
         }
     }
     item.members = cx.statements(&parsed.program.body, &[module]);
     Some(item)
+}
+
+/// Where each line of `docs`, cleaned from the JSDoc comment at
+/// `start..end` of `source`, starts there. Each line must be, in order,
+/// the content of a comment line (after `/**`, the leading `*` and one
+/// space, as [`clean`] removes them); empty otherwise ({@link} tags
+/// rewritten, say), as the text isn't the source's.
+fn comment_lines(source: &str, start: usize, end: usize, docs: &str) -> Vec<u32> {
+    let Some(comment) = source.get(start..end) else {
+        return Vec::new();
+    };
+    let mut contents = Vec::new();
+    let mut at = start;
+    for line in comment.split('\n') {
+        let mut text = line.strip_suffix('\r').unwrap_or(line);
+        text = text.strip_suffix("*/").unwrap_or(text);
+        let mut skip = 0;
+        if at == start {
+            skip = 3; // `/**`
+        }
+        let rest = &text[skip.min(text.len())..];
+        let trimmed = rest.trim_start();
+        skip += rest.len() - trimmed.len();
+        if let Some(after) = trimmed.strip_prefix('*') {
+            skip += 1 + usize::from(after.starts_with(' '));
+        }
+        let content = text.get(skip..).unwrap_or_default();
+        contents.push((at + skip, content));
+        at += line.len() + 1;
+    }
+    let mut out = Vec::new();
+    let mut next = 0;
+    for want in docs.lines() {
+        let found = contents
+            .iter()
+            .enumerate()
+            .skip(next)
+            .find_map(|(k, (at, c))| {
+                if c.trim() != want.trim() {
+                    return None;
+                }
+                let offset = if want.is_empty() { 0 } else { c.find(want)? };
+                Some((k, at + offset))
+            });
+        let Some((k, offset)) = found else {
+            return Vec::new();
+        };
+        let Ok(offset) = u32::try_from(offset) else {
+            return Vec::new();
+        };
+        out.push(offset);
+        next = k + 1;
+    }
+    out
 }
 
 /// A JSDoc comment's text: delimiters and the leading `*` of each line
@@ -293,7 +350,7 @@ fn strip_module_tags(text: &str) -> String {
 struct Cx<'s> {
     source: &'s str,
     file: &'s str,
-    docs: BTreeMap<u32, String>,
+    docs: BTreeMap<u32, (String, Vec<u32>)>,
 }
 
 impl Cx<'_> {
@@ -334,7 +391,7 @@ impl Cx<'_> {
             .unwrap_or_default()
     }
 
-    fn doc(&self, at: u32) -> Option<String> {
+    fn doc(&self, at: u32) -> Option<(String, Vec<u32>)> {
         self.docs.get(&at).cloned()
     }
 
@@ -342,7 +399,10 @@ impl Cx<'_> {
         let mut path = scope.to_vec();
         path.push(name.to_owned());
         let mut item = Item::new(kind, path);
-        item.docs = self.doc(doc_at).or_else(|| self.doc(span.start));
+        if let Some((docs, lines)) = self.doc(doc_at).or_else(|| self.doc(span.start)) {
+            item.docs = Some(docs);
+            item.docs_lines = lines;
+        }
         if let Some(docs) = &item.docs
             && ["@internal", "@private", "@hidden", "@ignore"]
                 .iter()
