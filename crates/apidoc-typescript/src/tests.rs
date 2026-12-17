@@ -524,3 +524,30 @@ fn assert_declares(
     let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
     assert_eq!(names(&defines["roles"]), prefixed);
 }
+
+#[test]
+fn docs_lines_point_at_docs_text() {
+    let source = "/**\n * The module.\n * @packageDocumentation\n */\n\n/**\n * Adds.\n *\n *   Indented.\n */\nexport function add(): void {}\n\n/** One line. */\nexport const ONE = 1;\n\n/** See {@link add}. */\nexport const TWO = 2;\n";
+    let dir = site("lines", &[("m.ts", source)]);
+    let found = extract(&[Entry::Path("m.ts".into())], &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = |path: &str| {
+        let item = find(&found.items, path);
+        let docs = item.docs.as_deref().unwrap();
+        assert_eq!(
+            item.docs_lines.len(),
+            docs.lines().count(),
+            "{path}: {docs:?}"
+        );
+        for (line, &start) in docs.lines().zip(&item.docs_lines) {
+            let start = start as usize;
+            assert_eq!(&source[start..start + line.len()], line, "{path}");
+        }
+        item.docs_lines.clone()
+    };
+    assert_eq!(at("m"), [7]);
+    assert_eq!(at("m.add").len(), 3);
+    assert_eq!(at("m.ONE").len(), 1);
+    // A rewritten {@link}: the text isn't the source's.
+    assert!(find(&found.items, "m.TWO").docs_lines.is_empty());
+}
