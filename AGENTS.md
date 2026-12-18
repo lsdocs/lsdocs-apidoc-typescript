@@ -51,3 +51,7 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 
 README.md lists its crates and what they do. Its known limitations and
 TODO are there too; keep them current.
+
+| Path | What |
+|---|---|
+| `crates/apidoc-typescript` | `lsdocs-apidoc-typescript`: the plugin, and its executable (`src/bin`; `pyproject.toml` for PyPI). |
