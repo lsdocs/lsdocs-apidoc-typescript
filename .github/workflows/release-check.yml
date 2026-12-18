@@ -27,3 +27,60 @@ jobs:
     uses: lsdocs/.github/.github/workflows/check-crates.yml@main
     permissions:
       contents: read
+
+  # The lsdocs-apidoc-typescript executable: its archives, wheels and
+  # npm packages (artifacts unused).
+  exe:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      package: lsdocs-apidoc-typescript
+
+  exe-wheels:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-wheels.yml@main
+    permissions:
+      contents: read
+    with:
+      working-directory: crates/apidoc-typescript
+      bindings: bin
+
+  # The version the executable's npm packages get: lsdocs-apidoc-typescript's.
+  exe-version:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: crates/apidoc-typescript/Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: >-
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p'
+          crates/apidoc-typescript/Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+  npm-exe:
+    needs: [exe-version, exe]
+    uses: lsdocs/.github/.github/workflows/build-npm-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      binary: lsdocs-apidoc-typescript
+      npm-name: "@lsdocs/apidoc-typescript"
+      version: ${{ needs.exe-version.outputs.version }}
