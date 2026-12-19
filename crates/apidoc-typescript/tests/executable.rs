@@ -12,6 +12,6 @@ fn executable_reports_its_protocol() {
     assert_eq!(out.status.code(), Some(0));
     let out = String::from_utf8(out.stdout).unwrap();
     // The plugin's own name (`Plugin::new`), not the builtin's.
-    assert!(out.starts_with("apidoc-js "), "{out}");
+    assert!(out.starts_with("apidoc-ts "), "{out}");
     assert!(out.contains("protocol 0.8.0"), "{out}");
 }

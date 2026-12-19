@@ -4,7 +4,7 @@
 //! Reads `.ts`, `.tsx`, `.d.ts` (and `.mts`, `.cts`, `.js`, `.mjs`, ...)
 //! files statically, with the oxc parser: types as written, no type
 //! checker, nothing run. Documents them with the API framework
-//! (`lsdocs-apidoc-plugin`): a page per module under `api/js`, the `js`
+//! (`lsdocs-apidoc-plugin`): a page per module under `api/ts`, the `ts`
 //! domain's directives and roles, references between them.
 //!
 //! ```toml
@@ -37,11 +37,22 @@
 //!   `@param`, `@returns`, `@throws`, `@example`, `@deprecated` and the
 //!   like; `{@link Name}` becomes a reference. A file's first comment
 //!   documents the module if it has `@packageDocumentation` or `@module`.
-//! - **The `js` domain:** `js:function`, `js:method`, `js:class`,
-//!   `js:interface`, `js:type`, `js:enum`, `js:data`, `js:attribute`,
-//!   `js:namespace`, `js:module`, `js:currentmodule`, `js:auto`; roles
-//!   `js:func`, `js:meth`, `js:class`, `js:interface`, `js:type`,
-//!   `js:enum`, `js:attr`, `js:data`, `js:mod`, `js:obj`.
+//! - **The `ts` domain:** each construct has a describe directive
+//!   (`ts:<construct>`) and an auto directive (`ts:auto-<construct>`, the
+//!   generated documentation of the item it names): `module` and
+//!   `namespace` (scopes), `class`, `interface`, `function`, `method`,
+//!   `property`, `variable`, `type-alias`, `enum`. A `const` is a
+//!   variable, a class field a property, a constructor a method.
+//!   `ts:current-module` sets the current module. Roles: `ts:func`
+//!   (functions and classes), `ts:meth`, `ts:class`, `ts:interface`,
+//!   `ts:type` (type aliases, classes, interfaces, enums), `ts:enum`,
+//!   `ts:attr` (properties, fields, enum members), `ts:data` (variables),
+//!   `ts:mod` (modules and namespaces), `ts:obj` (anything). Directive
+//!   aliases: `ts:currentmodule` (`ts:current-module`), `ts:data`
+//!   (`ts:variable`) and `ts:attribute` (`ts:property`).
+//! - **`js`** is another name for the domain: `js:` directives and roles
+//!   are `ts`'s. A `js` reference left to the site's resolver searches
+//!   `ts`, then `js`, so Sphinx JavaScript inventories stay reachable.
 //!
 //! Settings: `paths` (required for generated pages) and those of the
 //! framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
@@ -54,7 +65,9 @@ mod tests;
 use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, ItemKind};
-use lsdocs_apidoc_plugin::{Extracted, Language};
+use lsdocs_apidoc_plugin::{
+    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary,
+};
 use lsdocs_plugin_sdk::Plugin;
 use serde_json::Value;
 
@@ -69,7 +82,7 @@ pub struct TypeScript;
 
 impl Language for TypeScript {
     fn domain(&self) -> &str {
-        "js"
+        "ts"
     }
 
     fn name(&self) -> &str {
@@ -108,39 +121,43 @@ impl Language for TypeScript {
         })
     }
 
-    fn objects(&self) -> Vec<(String, ItemKind)> {
-        [
-            ("function", ItemKind::Function),
-            ("method", ItemKind::Method),
-            ("class", ItemKind::Class),
-            ("interface", ItemKind::Interface),
-            ("type", ItemKind::TypeAlias),
-            ("enum", ItemKind::Enum),
-            ("data", ItemKind::Constant),
-            ("attribute", ItemKind::Property),
-            ("namespace", ItemKind::Namespace),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
-    }
-
-    fn roles(&self) -> Vec<(String, Vec<ItemKind>)> {
+    fn vocabulary(&self) -> Vocabulary {
         use ItemKind::*;
-        [
-            ("func", vec![Function, Method, Constructor]),
-            ("meth", vec![Method, Constructor, Function]),
-            ("class", vec![Class, Interface]),
-            ("interface", vec![Interface]),
-            ("type", vec![TypeAlias, Interface, Class, Enum]),
-            ("enum", vec![Enum]),
-            ("attr", vec![Property, Field, Variant]),
-            ("data", vec![Constant, Variable]),
-            ("mod", vec![Module, Namespace]),
-            ("obj", vec![]),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
+        let construct =
+            |name: &str, kind: ItemKind, object_type: &str| Construct::new(name, kind, object_type);
+        Vocabulary {
+            constructs: vec![
+                construct("module", Module, "module").scope(ScopeKind::Names),
+                construct("namespace", Namespace, "namespace").scope(ScopeKind::Names),
+                construct("class", Class, "class"),
+                construct("interface", Interface, "interface"),
+                construct("function", Function, "function"),
+                construct("method", Method, "method"),
+                construct("property", Property, "attribute"),
+                construct("variable", Variable, "data"),
+                construct("type-alias", TypeAlias, "type"),
+                construct("enum", Enum, "enum"),
+            ],
+            scope_directive: Some("current-module".into()),
+            roles: vec![
+                RoleDecl::new("func", &["function", "class"]),
+                RoleDecl::new("meth", &["method"]),
+                RoleDecl::new("class", &["class"]),
+                RoleDecl::new("interface", &["interface"]),
+                RoleDecl::new("type", &["type", "class", "interface", "enum"]),
+                RoleDecl::new("enum", &["enum"]),
+                RoleDecl::new("attr", &["attribute"]),
+                RoleDecl::new("data", &["data"]),
+                RoleDecl::new("mod", &["module", "namespace"]),
+                RoleDecl::new("obj", &[]),
+            ],
+            aliases: vec![
+                Alias::directive("currentmodule", "current-module"),
+                Alias::directive("data", "variable"),
+                Alias::directive("attribute", "property"),
+            ],
+            domain_alias: Some("js".into()),
+            fallback: Vec::new(),
+        }
     }
 }

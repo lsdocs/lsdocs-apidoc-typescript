@@ -295,7 +295,7 @@ pub(crate) fn clean(comment: &str) -> String {
 }
 
 /// `{@link X}`, `{@link X | text}`, `{@link X text}` (and `@linkcode`,
-/// `@linkplain`) to `` {js:obj}`text <X>` `` roles, or Markdown links for
+/// `@linkplain`) to `` {ts:obj}`text <X>` `` roles, or Markdown links for
 /// URLs.
 fn links(text: &str) -> String {
     let mut out = String::new();
@@ -323,8 +323,8 @@ fn links(text: &str) -> String {
         } else {
             let target = target.replace('#', ".");
             match label {
-                Some(label) => out.push_str(&format!("{{js:obj}}`{label} <{target}>`")),
-                None => out.push_str(&format!("{{js:obj}}`{target}`")),
+                Some(label) => out.push_str(&format!("{{ts:obj}}`{label} <{target}>`")),
+                None => out.push_str(&format!("{{ts:obj}}`{target}`")),
             }
         }
         rest = &after[end + 1..];
@@ -398,7 +398,17 @@ impl Cx<'_> {
     fn item(&self, kind: ItemKind, scope: &[String], name: &str, span: Span, doc_at: u32) -> Item {
         let mut path = scope.to_vec();
         path.push(name.to_owned());
+        // The `ts` construct of kinds the vocabulary has none of: a
+        // `const` is a variable, a class field a property, a constructor
+        // a method.
+        let construct = match kind {
+            ItemKind::Constant => Some("variable"),
+            ItemKind::Field => Some("property"),
+            ItemKind::Constructor => Some("method"),
+            _ => None,
+        };
         let mut item = Item::new(kind, path);
+        item.construct = construct.map(str::to_owned);
         if let Some((docs, lines)) = self.doc(doc_at).or_else(|| self.doc(span.start)) {
             item.docs = Some(docs);
             item.docs_lines = lines;

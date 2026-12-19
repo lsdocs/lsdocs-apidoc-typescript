@@ -6,8 +6,8 @@ are plugins.
 
 `crates/apidoc-typescript` (`lsdocs-apidoc-typescript`, builtin
 `apidoc-typescript`): documents TypeScript (and JavaScript with JSDoc)
-from source with the oxc parser, in the `js` domain. Its MSRV is 1.97
-(oxc's crates).
+from source with the oxc parser, in the `ts` domain (`js` is another
+name for it). Its MSRV is 1.97 (oxc's crates).
 
 The plugin's settings and output are described in the lsdocs
 documentation (https://lsdocs.github.io, "apidoc-typescript").

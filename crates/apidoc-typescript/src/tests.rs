@@ -6,7 +6,7 @@ use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::{Language, default_signature};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run, run_hooks_in};
 use serde_json::json;
 
 use super::extract::{Entry, clean, extract};
@@ -203,7 +203,7 @@ fn extracts_exports() {
     assert_eq!(sig(shape), "type Shape<T = number> = { area(): T }");
     assert_eq!(
         shape.docs.as_deref(),
-        Some("Anything with an area, see {js:obj}`area`.")
+        Some("Anything with an area, see {ts:obj}`area`.")
     );
     let circle = find(items, "shapes.Circle");
     assert_eq!(
@@ -215,7 +215,7 @@ fn extracts_exports() {
             .docs
             .as_deref()
             .unwrap()
-            .contains("@deprecated Use {js:obj}`disks <Disk>`.")
+            .contains("@deprecated Use {ts:obj}`disks <Disk>`.")
     );
     let members: Vec<(String, Visibility)> = circle
         .members
@@ -258,6 +258,15 @@ fn extracts_exports() {
         sig(find(items, "shapes.ORIGIN")),
         "const ORIGIN: Point = { x: 0, y: 0 }"
     );
+    // Constructs finer than their kinds, for the auto directives.
+    for (path, construct) in [
+        ("shapes.ORIGIN", Some("variable")),
+        ("shapes.Circle.count", Some("property")),
+        ("shapes.Circle.constructor", Some("method")),
+        ("shapes.Circle.grow", None),
+    ] {
+        assert_eq!(find(items, path).construct.as_deref(), construct, "{path}");
+    }
     assert_eq!(
         find(items, "shapes.internal").visibility,
         Visibility::Private
@@ -287,14 +296,14 @@ fn doc_comments_are_cleaned() {
         clean(
             "/**\n * One {@link Foo#bar}.\n *\n *   Indented {@link https://x.test | site}.\n */"
         ),
-        "One {js:obj}`Foo.bar`.\n\n  Indented [site](https://x.test)."
+        "One {ts:obj}`Foo.bar`.\n\n  Indented [site](https://x.test)."
     );
 }
 
 #[tokio::test]
 async fn documents_a_package_with_references() {
     let dir = site("plugin", &[("src/index.ts", INDEX)]);
-    let page = "```{js:currentmodule} shapes\n```\n\nSee {js:func}`area` and {js:class}`~shapes.Circle`.\n\n```{js:auto} double\n```\n";
+    let page = "```{ts:current-module} shapes\n```\n\nSee {ts:func}`area` and {ts:class}`~shapes.Circle`.\n\n```{ts:auto-function} double\n```\n\n```{ts:auto-variable} ORIGIN\n```\n\n```{ts:auto-property} Circle.count\n```\n\n```{ts:auto-method} Circle.constructor\n```\n";
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -329,9 +338,9 @@ async fn documents_a_package_with_references() {
         sources,
         [
             "guide.md",
-            "api/js/index.md",
-            "api/js/shapes.md",
-            "api/js/shapes.geo.md"
+            "api/ts/index.md",
+            "api/ts/shapes.md",
+            "api/ts/shapes.geo.md"
         ]
     );
     let links = |nodes: &[Node]| -> Vec<String> {
@@ -345,22 +354,35 @@ async fn documents_a_package_with_references() {
             .collect()
     };
     let (guide, _) = &out[0];
+    // `func` takes classes too, so its links show no `()`.
     assert_eq!(
         links(&guide.children),
         [
-            "area() -> api/js/shapes.md#js.shapes.area",
-            "Circle -> api/js/shapes.md#js.shapes.Circle"
+            "area -> api/ts/shapes.md#ts.shapes.area",
+            "Circle -> api/ts/shapes.md#ts.shapes.Circle"
         ]
     );
-    assert!(guide.descendants().any(
-        |n| matches!(n, Node::CodeBlock(c) if c.value == "function double(x: number): number")
-    ));
+    // Each auto directive places its item: a constant is a variable, a
+    // field a property, a constructor a method.
+    for signature in [
+        "function double(x: number): number",
+        "const ORIGIN: Point = { x: 0, y: 0 }",
+        "static count = 0",
+        "constructor(radius: number)",
+    ] {
+        assert!(
+            guide
+                .descendants()
+                .any(|n| matches!(n, Node::CodeBlock(c) if c.value == signature)),
+            "no {signature:?}"
+        );
+    }
     let (shapes, _) = &out[2];
     // `{@link}` in doc comments resolve; Markdown is parsed; tags are
     // sections.
     let all = links(&shapes.children);
     assert!(
-        all.contains(&"area -> #js.shapes.area".to_owned()),
+        all.contains(&"area -> #ts.shapes.area".to_owned()),
         "{all:?}"
     );
     let text = plain_text(&shapes.children);
@@ -378,9 +400,9 @@ async fn documents_a_package_with_references() {
             .any(|n| matches!(n, Node::CodeBlock(c) if c.value.trim() == "area(new Circle(1))"))
     );
     assert!(!shapes.descendants().any(
-        |n| matches!(n, Node::Section(s) if s.id.as_deref() == Some("js.shapes.Circle.hidden"))
+        |n| matches!(n, Node::Section(s) if s.id.as_deref() == Some("ts.shapes.Circle.hidden"))
     ));
-    assert_eq!(TypeScript.domain(), "js");
+    assert_eq!(TypeScript.domain(), "ts");
 }
 
 /// The directives and roles `plugin` defines for `init`, as the parsers
@@ -390,139 +412,138 @@ fn declared_syntax(
     init: &lsdocs_plugin_sdk::Setup,
 ) -> lsdocs_plugin_sdk::protocol::Syntax {
     let defines = serde_json::to_value(plugin.capabilities_for(init).defines).unwrap();
+    let declared = |key: &str| defines.get(key).cloned().unwrap_or_else(|| json!([]));
     serde_json::from_value(json!({
-        "directives": defines["directives"],
-        "roles": defines["roles"],
+        "directives": declared("directives"),
+        "roles": declared("roles"),
     }))
     .unwrap()
 }
 
 #[test]
-fn declares_hooks() {
-    assert_declares(
-        &plugin(),
-        "js",
-        &[
-            "function",
-            "method",
-            "class",
-            "interface",
-            "type",
-            "enum",
-            "data",
-            "attribute",
-            "namespace",
+fn declares_the_ts_vocabulary() {
+    assert_eq!(TypeScript.vocabulary().problems(), Vec::<String>::new());
+    let plugin = plugin();
+    let setup = lsdocs_plugin_sdk::testing::setup(&plugin, InitializeParams::default());
+    let syntax = declared_syntax(&plugin, &setup);
+    let constructs = [
+        "module",
+        "namespace",
+        "class",
+        "interface",
+        "function",
+        "method",
+        "property",
+        "variable",
+        "type-alias",
+        "enum",
+    ];
+    let mut expected: Vec<String> = constructs
+        .iter()
+        .flat_map(|c| [(*c).to_owned(), format!("auto-{c}")])
+        .chain(["current-module", "currentmodule", "data", "attribute"].map(str::to_owned))
+        .flat_map(|d| [format!("ts:{d}"), format!("js:{d}")])
+        .collect();
+    expected.sort();
+    let mut directives: Vec<String> = syntax.directives.iter().map(|d| d.name.clone()).collect();
+    directives.sort();
+    assert_eq!(directives, expected);
+    let roles = [
+        "func",
+        "meth",
+        "class",
+        "interface",
+        "type",
+        "enum",
+        "attr",
+        "data",
+        "mod",
+        "obj",
+    ];
+    let mut expected: Vec<String> = roles
+        .iter()
+        .flat_map(|r| [format!("ts:{r}"), format!("js:{r}")])
+        .collect();
+    expected.sort();
+    let mut declared: Vec<String> = syntax.roles.iter().map(|r| r.name.clone()).collect();
+    declared.sort();
+    assert_eq!(declared, expected);
+    // The plugin and its collections are named after the `ts` domain.
+    let hooks = serde_json::to_string(&plugin.capabilities_for(&setup).hooks).unwrap();
+    assert!(hooks.contains("\"apidoc-ts-index\""), "{hooks}");
+}
+
+/// Runs the plugin, without generated pages, over the Markdown `pages`.
+async fn build(pages: &[(&str, &str)]) -> lsdocs_plugin_sdk::testing::TestRun {
+    let plugin = plugin();
+    let init = lsdocs_plugin_sdk::Setup::with_settings(
+        InitializeParams::default(),
+        json!({"generate": false}),
+    );
+    let syntax = declared_syntax(&plugin, &init);
+    let documents = pages
+        .iter()
+        .map(|(source, text)| {
+            let (doc, diagnostics) =
+                lsdocs_parser_markdown::myst::parse_with_syntax(source, text, &syntax);
+            assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+            doc
+        })
+        .collect();
+    let ctx = context_with_parsers(
+        &plugin,
+        &init,
+        vec![
+            lsdocs_parser_markdown::myst::plugin(),
+            lsdocs_parser_rst::plugin(),
         ],
-        &[
-            "func",
-            "meth",
-            "class",
-            "interface",
-            "type",
-            "enum",
-            "attr",
-            "data",
-            "mod",
-            "obj",
-        ],
+    );
+    run(&plugin, &ctx, documents).await.unwrap()
+}
+
+#[tokio::test]
+async fn js_prefix_describes_ts_items() {
+    let out = build(&[(
+        "a.md",
+        "```{js:function} f()\n```\n\n```{js:currentmodule} m\n```\n\n```{js:data} x\n```\n",
+    )])
+    .await;
+    let (doc, diagnostics) = &out.documents[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let targets: Vec<(String, String)> = doc
+        .descendants()
+        .filter_map(|n| match n {
+            Node::ObjectTarget(t) => Some((t.id.clone(), t.kind.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            ("ts.f".to_owned(), "function".to_owned()),
+            ("ts.m.x".to_owned(), "data".to_owned())
+        ]
     );
 }
 
-/// Asserts the hooks and definitions `plugin` declares: the framework's
-/// `collect`, `generate` and `apply` for `domain`, with its object
-/// directives `objects` and roles `roles`.
-fn assert_declares(
-    plugin: &lsdocs_plugin_sdk::Plugin,
-    domain: &str,
-    objects: &[&str],
-    roles: &[&str],
-) {
-    let setup = lsdocs_plugin_sdk::testing::setup(
-        plugin,
-        lsdocs_plugin_sdk::protocol::InitializeParams::default(),
-    );
-    let capabilities = plugin.capabilities_for(&setup);
-    let directives: Vec<String> = objects
-        .iter()
-        .chain(&["module", "currentmodule"])
-        .map(|d| format!("{domain}:{d}"))
+#[tokio::test]
+async fn link_roles_for_js_search_ts_then_js() {
+    let out = build(&[]).await;
+    let entries: Vec<serde_json::Value> = out
+        .entries("link-roles")
+        .into_iter()
+        .map(|e| e.value)
         .collect();
-    let describing: Vec<serde_json::Value> =
-        directives.iter().map(|d| json!({"directive": d})).collect();
-    let described = json!({"collection": {
-        "name": format!("apidoc-{domain}-described"),
-        "shape": {"record": {"path": {"list": "string"}, "kind": "any"}}
-    }});
-    let index = json!({"collection": {
-        "name": format!("apidoc-{domain}-index"),
-        "shape": {"record": {"index": "any", "items": "any"}}
-    }});
-    let link_targets = json!({"collection": {
-        "name": "link-targets",
-        "shape": {"record": {
-            "domain": "string",
-            "kind": "string",
-            "name": "string",
-            "target": "target",
-            "title": {"optional": "inline"},
-            "priority": {"optional": "integer"}
-        }}
-    }});
-    let mut applying = describing.clone();
-    applying.push(json!({"directive": format!("{domain}:auto")}));
-    applying.push(json!({"role": format!("{domain}:*")}));
-    applying.extend(roles.iter().map(|r| json!({"role": r})));
-    applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
-    assert_eq!(
-        serde_json::to_value(&capabilities.hooks).unwrap(),
-        json!([
-            {
-                "id": "collect",
-                "scope": "document",
-                "stage": "generate",
-                "priority": 300,
-                "reads": describing,
-                "writes": [described]
-            },
-            {
-                "id": "generate",
-                "scope": "project",
-                "stage": "generate",
-                "reads": [described],
-                "writes": [index, link_targets, {"documents": {}}]
-            },
-            {
-                "id": "apply",
-                "scope": "document",
-                "stage": "edit",
-                "priority": 300,
-                "reads": applying,
-                "writes": [{"node": "*"}]
-            }
-        ])
-    );
-    assert!(capabilities.cache.is_some());
-    let defines = serde_json::to_value(&capabilities.defines).unwrap();
-    assert_eq!(
-        defines["nodes"],
-        json!([
-            {"name": "custom:api-item", "override": true},
-            {"name": "custom:api-kind", "override": true}
-        ])
-    );
-    let names = |items: &serde_json::Value| -> Vec<String> {
-        items
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    let mut all_directives = directives;
-    all_directives.push(format!("{domain}:auto"));
-    assert_eq!(names(&defines["directives"]), all_directives);
-    let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
-    assert_eq!(names(&defines["roles"]), prefixed);
+    for (domain, domains) in [("ts", json!(["ts"])), ("js", json!(["ts", "js"]))] {
+        let entry = json!({
+            "domain": domain,
+            "role": "func",
+            "kinds": ["function", "class"],
+            "domains": domains
+        });
+        assert!(entries.contains(&entry), "no {entry} in {entries:#?}");
+    }
+    assert_eq!(entries.len(), 20);
 }
 
 #[test]
