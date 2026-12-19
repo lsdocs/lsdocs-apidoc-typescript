@@ -354,11 +354,11 @@ async fn documents_a_package_with_references() {
             .collect()
     };
     let (guide, _) = &out[0];
-    // `func` takes classes too, so its links show no `()`.
+    // `func` takes classes too: a function shows `()`, a class does not.
     assert_eq!(
         links(&guide.children),
         [
-            "area -> api/ts/shapes.md#ts.shapes.area",
+            "area() -> api/ts/shapes.md#ts.shapes.area",
             "Circle -> api/ts/shapes.md#ts.shapes.Circle"
         ]
     );
