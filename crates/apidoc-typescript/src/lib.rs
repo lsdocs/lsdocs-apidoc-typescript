@@ -4,8 +4,8 @@
 //! Reads `.ts`, `.tsx`, `.d.ts` (and `.mts`, `.cts`, `.js`, `.mjs`, ...)
 //! files statically, with the oxc parser: types as written, no type
 //! checker, nothing run. Documents them with the API framework
-//! (`lsdocs-apidoc-plugin`): a page per module under `api/ts`, the `ts`
-//! domain's directives and roles, references between them.
+//! (`lsdocs-apidoc-plugin`): the `ts` domain's directives and roles, with
+//! the items placed in pages by `ts:auto-*` directives.
 //!
 //! ```toml
 //! [[plugins]]
@@ -24,7 +24,11 @@
 //!   module below it (named by their paths in it; `node_modules`, hidden
 //!   files and `*.test.*` / `*.spec.*` skipped). `{ path, module }` names
 //!   a file's module (or prefixes a directory's), e.g. after its npm
-//!   package.
+//!   package, and a file named so is that module only (`src/index.ts` is
+//!   `my-package`, not `index`, even with `src` in `paths`). An entry
+//!   inside another, without `module`, documents nothing new: it only
+//!   sets `doc_format` and `doc_style` for its files, which any entry may
+//!   do.
 //! - **What is documented:** what a module exports (`export` declarations,
 //!   `export { a, b }`, `export default`); in a file without exports
 //!   (a script, or a `.d.ts` of globals), everything. Functions (and
@@ -35,7 +39,7 @@
 //!   comments tagged `@internal`, `@private`, `@hidden` or `@ignore` too.
 //! - **Doc comments** (`/** ... */`) are TSDoc / JSDoc: Markdown, with
 //!   `@param`, `@returns`, `@throws`, `@example`, `@deprecated` and the
-//!   like; `{@link Name}` becomes a reference. A file's first comment
+//!   like; `{@link Name}` becomes a reference (a link, for a URL). A file's first comment
 //!   documents the module if it has `@packageDocumentation` or `@module`.
 //! - **The `ts` domain:** each construct has a describe directive
 //!   (`ts:<construct>`) and an auto directive (`ts:auto-<construct>`, the
@@ -54,9 +58,8 @@
 //!   are `ts`'s. A `js` reference left to the site's resolver searches
 //!   `ts`, then `js`, so Sphinx JavaScript inventories stay reachable.
 //!
-//! Settings: `paths` (required for generated pages) and those of the
-//! framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
-//! `generate`, `primary`).
+//! Settings: `paths` and those of the framework (`private`, `doc_format`,
+//! `doc_style`, `primary`).
 
 mod extract;
 #[cfg(test)]
@@ -66,7 +69,7 @@ use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, ItemKind};
 use lsdocs_apidoc_plugin::{
-    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary,
+    Alias, Construct, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary,
 };
 use lsdocs_plugin_sdk::Plugin;
 use serde_json::Value;
@@ -106,14 +109,14 @@ impl Language for TypeScript {
         DocStyle::Tags
     }
 
-    fn extract(&self, options: &Value, root: &Path) -> Result<Extracted, String> {
+    fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {
         let entries: Vec<extract::Entry> = match options.get("paths") {
             Some(paths) => serde_json::from_value(paths.clone()).map_err(|e| {
-                format!("`paths` must be a list of paths or {{ path, module }} tables: {e}")
+                format!("`paths` must be a list of paths or {{ path, module, doc_format, doc_style }} tables: {e}")
             })?,
             None => return Err("the `paths` option is missing".into()),
         };
-        let found = extract::extract(&entries, root);
+        let found = extract::extract(&entries, root, run)?;
         Ok(Extracted {
             items: found.items,
             files: found.files,

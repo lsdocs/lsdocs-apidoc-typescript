@@ -2,14 +2,15 @@
 
 use std::path::PathBuf;
 
-use lsdocs_apidoc::{Item, ItemKind, Visibility};
-use lsdocs_apidoc_plugin::{Language, default_signature};
+use lsdocs_apidoc::{DocNode, Item, ItemKind, Visibility, placeholder};
+use lsdocs_apidoc_plugin::{Language, Run, default_signature};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run, run_hooks_in};
 use serde_json::json;
 
-use super::extract::{Entry, clean, extract};
+use super::extract::extract as extract_entries;
+use super::extract::{Entry, Found, doc_of};
 use super::{TypeScript, plugin};
 
 fn site(label: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -120,6 +121,10 @@ export namespace geo {
 }
 "#;
 
+fn extract(entries: &[Entry], root: &std::path::Path) -> Found {
+    extract_entries(entries, root, &Run::detached()).unwrap()
+}
+
 fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
     items
         .iter()
@@ -154,7 +159,7 @@ fn extracts_exports() {
         &[
             Entry::Named {
                 path: "src".into(),
-                module: "shapes".into(),
+                module: Some("shapes".into()),
             },
             Entry::Path("types/globals.d.ts".into()),
             Entry::Path("bad.ts".into()),
@@ -203,7 +208,7 @@ fn extracts_exports() {
     assert_eq!(sig(shape), "type Shape<T = number> = { area(): T }");
     assert_eq!(
         shape.docs.as_deref(),
-        Some("Anything with an area, see {ts:obj}`area`.")
+        Some("Anything with an area, see \u{E000}0\u{E001}.")
     );
     let circle = find(items, "shapes.Circle");
     assert_eq!(
@@ -215,7 +220,7 @@ fn extracts_exports() {
             .docs
             .as_deref()
             .unwrap()
-            .contains("@deprecated Use {ts:obj}`disks <Disk>`.")
+            .contains("@deprecated Use \u{E000}0\u{E001}.")
     );
     let members: Vec<(String, Visibility)> = circle
         .members
@@ -292,18 +297,140 @@ fn extracts_exports() {
 
 #[test]
 fn doc_comments_are_cleaned() {
+    let comment =
+        "/**\n * One {@link Foo#bar}.\n *\n *   Indented {@link https://x.test | site}.\n */";
+    let doc = doc_of(comment, 0, comment.len(), |_| false);
     assert_eq!(
-        clean(
-            "/**\n * One {@link Foo#bar}.\n *\n *   Indented {@link https://x.test | site}.\n */"
-        ),
-        "One {ts:obj}`Foo.bar`.\n\n  Indented [site](https://x.test)."
+        doc.text,
+        format!("One {}.\n\n  Indented {}.", placeholder(0), placeholder(1))
+    );
+    assert_eq!(
+        doc.nodes[0].node,
+        DocNode::Role {
+            domain: "ts".into(),
+            role: "obj".into(),
+            target: "Foo.bar".into(),
+            title: None
+        }
+    );
+    assert_eq!(
+        doc.nodes[1].node,
+        DocNode::Link {
+            url: "https://x.test".into(),
+            title: Some("site".into())
+        }
+    );
+}
+
+#[test]
+fn index_ts_is_named_once() {
+    let dir = site(
+        "index",
+        &[
+            ("src/index.ts", "/** The package. */\nexport const A = 1;\n"),
+            ("src/b.ts", "export const B = 1;\n"),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!([
+        "src",
+        { "path": "src/index.ts", "module": "my-pkg" }
+    ]))
+    .unwrap();
+    let found = extract(&entries, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let modules: Vec<String> = found.items.iter().map(|i| i.qualified(".")).collect();
+    assert_eq!(modules, ["b", "my-pkg"]);
+}
+
+#[test]
+fn nested_entry_without_a_module_adds_nothing() {
+    let dir = site(
+        "nested",
+        &[
+            ("src/a.ts", "export const A = 1;\n"),
+            ("src/legacy/b.ts", "export const B = 1;\n"),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!([
+        "src",
+        { "path": "src/legacy", "doc_style": "numpy" }
+    ]))
+    .unwrap();
+    let found = extract(&entries, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut modules: Vec<String> = found.items.iter().map(|i| i.qualified(".")).collect();
+    modules.sort();
+    assert_eq!(modules, ["a", "legacy/b"]);
+}
+
+#[test]
+fn link_becomes_a_role_node() {
+    let source = "/** See {@link Foo}. */\nexport const X = 1;\n";
+    let dir = site("link", &[("m.ts", source)]);
+    let found = extract(&[Entry::Path("m.ts".into())], &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let item = find(&found.items, "m.X");
+    assert_eq!(
+        item.docs.as_deref(),
+        Some(format!("See {}.", placeholder(0)).as_str())
+    );
+    assert_eq!(item.docs_nodes.len(), 1);
+    assert_eq!(
+        item.docs_nodes[0].node,
+        DocNode::Role {
+            domain: "ts".into(),
+            role: "obj".into(),
+            target: "Foo".into(),
+            title: None
+        }
+    );
+    assert_eq!(item.docs_nodes[0].original, "{@link Foo}");
+    let token = item
+        .docs_map
+        .iter()
+        .find(|s| s.text[1] - s.text[0] == placeholder(0).len() as u32)
+        .unwrap();
+    assert_eq!(
+        &source[token.source[0] as usize..token.source[1] as usize],
+        "{@link Foo}"
+    );
+    assert_eq!(token.source[1] - token.source[0], 11);
+}
+
+#[test]
+fn linkplain_with_label_keeps_the_title() {
+    let source = "/** {@linkplain Foo.bar | the bar} and {@linkcode Baz} */\nexport const X = 1;\n";
+    let dir = site("plain", &[("m.ts", source)]);
+    let found = extract(&[Entry::Path("m.ts".into())], &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let nodes: Vec<&DocNode> = find(&found.items, "m.X")
+        .docs_nodes
+        .iter()
+        .map(|n| &n.node)
+        .collect();
+    assert_eq!(
+        nodes,
+        [
+            &DocNode::Role {
+                domain: "ts".into(),
+                role: "obj".into(),
+                target: "Foo.bar".into(),
+                title: Some("the bar".into())
+            },
+            &DocNode::Role {
+                domain: "ts".into(),
+                role: "obj".into(),
+                target: "Baz".into(),
+                title: None
+            }
+        ]
     );
 }
 
 #[tokio::test]
 async fn documents_a_package_with_references() {
     let dir = site("plugin", &[("src/index.ts", INDEX)]);
-    let page = "```{ts:current-module} shapes\n```\n\nSee {ts:func}`area` and {ts:class}`~shapes.Circle`.\n\n```{ts:auto-function} double\n```\n\n```{ts:auto-variable} ORIGIN\n```\n\n```{ts:auto-property} Circle.count\n```\n\n```{ts:auto-method} Circle.constructor\n```\n";
+    let page = "```{ts:current-module} shapes\n```\n\nSee {ts:func}`area` and {ts:class}`~shapes.Circle`.\n\n```{ts:auto-function} area\n```\n\n```{ts:auto-type-alias} Shape\n```\n\n```{ts:auto-class} Circle\n```\n\n```{ts:auto-function} double\n```\n\n```{ts:auto-variable} ORIGIN\n```\n\n```{ts:auto-property} Circle.count\n```\n\n```{ts:auto-method} Circle.constructor\n```\n";
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -332,17 +459,9 @@ async fn documents_a_package_with_references() {
     for (doc, diagnostics) in &out {
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
     }
+    // No page is generated.
     let sources: Vec<&str> = out.iter().map(|(d, _)| d.source.as_str()).collect();
-    // A namespace gets a page, as modules do.
-    assert_eq!(
-        sources,
-        [
-            "guide.md",
-            "api/ts/index.md",
-            "api/ts/shapes.md",
-            "api/ts/shapes.geo.md"
-        ]
-    );
+    assert_eq!(sources, ["guide.md"]);
     let links = |nodes: &[Node]| -> Vec<String> {
         nodes
             .iter()
@@ -355,13 +474,13 @@ async fn documents_a_package_with_references() {
     };
     let (guide, _) = &out[0];
     // `func` takes classes too: a function shows `()`, a class does not.
-    assert_eq!(
-        links(&guide.children),
-        [
-            "area() -> api/ts/shapes.md#ts.shapes.area",
-            "Circle -> api/ts/shapes.md#ts.shapes.Circle"
-        ]
-    );
+    let all = links(&guide.children);
+    for expected in ["area() -> #ts.shapes.area", "Circle -> #ts.shapes.Circle"] {
+        assert!(
+            all.contains(&expected.to_owned()),
+            "no {expected:?} in {all:?}"
+        );
+    }
     // Each auto directive places its item: a constant is a variable, a
     // field a property, a constructor a method.
     for signature in [
@@ -377,10 +496,9 @@ async fn documents_a_package_with_references() {
             "no {signature:?}"
         );
     }
-    let (shapes, _) = &out[2];
+    let shapes = guide;
     // `{@link}` in doc comments resolve; Markdown is parsed; tags are
     // sections.
-    let all = links(&shapes.children);
     assert!(
         all.contains(&"area -> #ts.shapes.area".to_owned()),
         "{all:?}"
@@ -473,13 +591,11 @@ fn declares_the_ts_vocabulary() {
     assert!(hooks.contains("\"apidoc-ts-index\""), "{hooks}");
 }
 
-/// Runs the plugin, without generated pages, over the Markdown `pages`.
+/// Runs the plugin over the Markdown `pages`.
 async fn build(pages: &[(&str, &str)]) -> lsdocs_plugin_sdk::testing::TestRun {
     let plugin = plugin();
-    let init = lsdocs_plugin_sdk::Setup::with_settings(
-        InitializeParams::default(),
-        json!({"generate": false}),
-    );
+    let init =
+        lsdocs_plugin_sdk::Setup::with_settings(InitializeParams::default(), json!({"paths": []}));
     let syntax = declared_syntax(&plugin, &init);
     let documents = pages
         .iter()
@@ -547,28 +663,29 @@ async fn link_roles_for_js_search_ts_then_js() {
 }
 
 #[test]
-fn docs_lines_point_at_docs_text() {
+fn docs_map_points_at_the_source() {
     let source = "/**\n * The module.\n * @packageDocumentation\n */\n\n/**\n * Adds.\n *\n *   Indented.\n */\nexport function add(): void {}\n\n/** One line. */\nexport const ONE = 1;\n\n/** See {@link add}. */\nexport const TWO = 2;\n";
     let dir = site("lines", &[("m.ts", source)]);
     let found = extract(&[Entry::Path("m.ts".into())], &dir);
     let _ = std::fs::remove_dir_all(&dir);
-    let at = |path: &str| {
+    let spans = |path: &str| {
         let item = find(&found.items, path);
         let docs = item.docs.as_deref().unwrap();
-        assert_eq!(
-            item.docs_lines.len(),
-            docs.lines().count(),
-            "{path}: {docs:?}"
-        );
-        for (line, &start) in docs.lines().zip(&item.docs_lines) {
-            let start = start as usize;
-            assert_eq!(&source[start..start + line.len()], line, "{path}");
+        for span in &item.docs_map {
+            let text = &docs[span.text[0] as usize..span.text[1] as usize];
+            let from = &source[span.source[0] as usize..span.source[1] as usize];
+            // A placeholder stands for the whole construct.
+            if text.starts_with('\u{E000}') {
+                assert!(from.starts_with("{@link"), "{path}: {from:?}");
+            } else {
+                assert_eq!(text, from, "{path}");
+            }
         }
-        item.docs_lines.clone()
+        item.docs_map.len()
     };
-    assert_eq!(at("m"), [7]);
-    assert_eq!(at("m.add").len(), 3);
-    assert_eq!(at("m.ONE").len(), 1);
-    // A rewritten {@link}: the text isn't the source's.
-    assert!(find(&found.items, "m.TWO").docs_lines.is_empty());
+    assert_eq!(spans("m"), 1);
+    assert_eq!(spans("m.add"), 2);
+    assert_eq!(spans("m.ONE"), 1);
+    // `See `, the link, `.`.
+    assert_eq!(spans("m.TWO"), 3);
 }

@@ -611,7 +611,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#36be8703ccb44e74e73f1b016a9d879fa3fdc052"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#f6422a20f77fda28dd54c198f53bdb83fbce37d5"
 dependencies = [
  "serde",
 ]
@@ -619,12 +619,14 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#36be8703ccb44e74e73f1b016a9d879fa3fdc052"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#f6422a20f77fda28dd54c198f53bdb83fbce37d5"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
+ "rmp-serde",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -688,7 +690,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#11d94f20a3bbfeceee13ddce97191588fafc3d8f"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -702,7 +704,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#11d94f20a3bbfeceee13ddce97191588fafc3d8f"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -712,7 +714,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#7fc060fcb170f416e29fc8eb5d2de2154c2224c9"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#0c87d859831ef4df7d0ff3bb57af28e67232dff5"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -724,7 +726,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#11d94f20a3bbfeceee13ddce97191588fafc3d8f"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#181f56c72697c6077e79ad2c503370d1f7286ba7"
 dependencies = [
  "bytes",
  "futures-util",
