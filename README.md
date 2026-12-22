@@ -32,9 +32,6 @@ version. It needs nothing besides itself at run time.
 
 ## Known limitations
 
-- Problems lsdocs finds in doc comments point into the source file only
-  for lines the extractor passes on unchanged: a comment with a
-  `{@link}` it rewrote is reported without a place.
 - Re-exports (`export * from`, `export { x } from`) and `export =` are
   not followed.
 - JSDoc type annotations in plain JavaScript (`@param {T}`) are kept as

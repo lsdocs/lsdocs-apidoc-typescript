@@ -4,7 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use lsdocs_apidoc::{Item, ItemKind, Location, Param, ParamKind, Signature, Visibility};
+use lsdocs_apidoc::{
+    DocNode, DocSpan, Item, ItemKind, Location, Param, ParamKind, RecordedNode, Signature,
+    Visibility, placeholder,
+};
+use lsdocs_apidoc_plugin::Run;
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -20,20 +24,64 @@ use oxc_span::{GetSpan, SourceType, Span};
 const MAX_VALUE: usize = 80;
 
 /// One entry of the `paths` option: a file or directory, and optionally
-/// the module name it has (an npm package name, say).
+/// the module name it has (an npm package name, say). A table may also
+/// carry `doc_format` and `doc_style`, which the framework reads.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Entry {
     /// A path; module names come from it.
     Path(String),
-    /// A path and the name of its module (for a file) or the prefix of its
-    /// modules' names (for a directory).
+    /// A path, and what it names or overrides.
     Named {
         /// The path.
         path: String,
-        /// The module name.
-        module: String,
+        /// The module name (for a file) or the prefix of its modules'
+        /// names (for a directory). Without one, an entry inside another
+        /// documents nothing new: it only sets the syntax of its files.
+        #[serde(default)]
+        module: Option<String>,
     },
+}
+
+impl Entry {
+    fn path(&self) -> &str {
+        match self {
+            Self::Path(path) | Self::Named { path, .. } => path,
+        }
+    }
+
+    fn module(&self) -> Option<&str> {
+        match self {
+            Self::Path(_) => None,
+            Self::Named { module, .. } => module.as_deref(),
+        }
+    }
+}
+
+/// `path` with `/` separators, without `.` segments or a trailing `/`,
+/// and with each `..` folded into the segment before it.
+fn normalise(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// Whether the entry path `entry` holds `file`; both normalised.
+fn holds(entry: &str, file: &str) -> bool {
+    entry.is_empty()
+        || file == entry
+        || file
+            .strip_prefix(entry)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// What extraction found.
@@ -53,16 +101,44 @@ fn stem(name: &str) -> Option<&str> {
     EXTENSIONS.iter().find_map(|ext| name.strip_suffix(ext))
 }
 
+/// A file to read, and the module it is.
+struct Job {
+    full: std::path::PathBuf,
+    module: String,
+    shown: String,
+}
+
 /// Extracts the modules at `entries` (relative to `root`): a file is a
 /// module (named after the file, or its directory for `index`), a
-/// directory every module below it (named by their paths in it).
-pub(crate) fn extract(entries: &[Entry], root: &Path) -> Found {
+/// directory every module below it (named by their paths in it). A file
+/// is named by the longest entry holding it that names modules: an entry
+/// without `module` inside another only sets syntax, so it adds nothing.
+/// Returns `Err` once `run` is cancelled.
+pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found, String> {
     let mut found = Found::default();
-    for entry in entries {
-        let (path, name) = match entry {
-            Entry::Path(p) => (p.as_str(), None),
-            Entry::Named { path, module } => (path.as_str(), Some(module.as_str())),
-        };
+    let paths: Vec<String> = entries.iter().map(|e| normalise(e.path())).collect();
+    // The entries that name modules: those not held by another, or with
+    // a module name of their own.
+    let naming: Vec<usize> = (0..entries.len())
+        .filter(|&i| {
+            entries[i].module().is_some()
+                || !(0..entries.len()).any(|j| {
+                    j != i && holds(&paths[j], &paths[i]) && (paths[j] != paths[i] || j < i)
+                })
+        })
+        .collect();
+    // The entry naming the file at `file` (normalised).
+    let owner = |file: &str| -> Option<usize> {
+        naming
+            .iter()
+            .copied()
+            .filter(|&i| holds(&paths[i], file))
+            .max_by_key(|&i| (paths[i].len(), std::cmp::Reverse(i)))
+    };
+    let mut jobs = Vec::new();
+    for &i in &naming {
+        let entry = &entries[i];
+        let (path, name) = (entry.path(), entry.module());
         let full = root.join(path);
         if full.is_dir() {
             let mut files = Vec::new();
@@ -72,21 +148,25 @@ pub(crate) fn extract(entries: &[Entry], root: &Path) -> Found {
                 let Some(module_stem) = stem(&rel) else {
                     continue;
                 };
+                let shown = format!("{}/{rel}", path.trim_end_matches('/'));
+                if owner(&normalise(&shown)) != Some(i) {
+                    continue;
+                }
                 let module = match (name, module_stem) {
                     (Some(prefix), "index") => prefix.to_owned(),
                     (Some(prefix), s) => format!("{prefix}/{}", s.trim_end_matches("/index")),
                     (None, s) => s.trim_end_matches("/index").to_owned(),
                 };
-                let shown = format!("{}/{rel}", path.trim_end_matches('/'));
-                // A `.d.ts` next to its `.ts` adds nothing.
-                if found.items.iter().any(|i| i.path == [module.clone()]) {
-                    continue;
-                }
-                if let Some(item) = module_file(&full.join(&rel), module, &shown, &mut found) {
-                    found.items.push(item);
-                }
+                jobs.push(Job {
+                    full: full.join(&rel),
+                    module,
+                    shown,
+                });
             }
         } else if full.is_file() {
+            if owner(&paths[i]) != Some(i) {
+                continue;
+            }
             let file = full
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -103,9 +183,11 @@ pub(crate) fn extract(entries: &[Entry], root: &Path) -> Found {
                     None => file.clone(),
                 },
             };
-            if let Some(item) = module_file(&full, module, path, &mut found) {
-                found.items.push(item);
-            }
+            jobs.push(Job {
+                full: full.clone(),
+                module,
+                shown: path.to_owned(),
+            });
         } else {
             found.diagnostics.push(problem(
                 path,
@@ -114,7 +196,24 @@ pub(crate) fn extract(entries: &[Entry], root: &Path) -> Found {
             ));
         }
     }
-    found
+    let total = jobs.len();
+    for (read, job) in jobs.into_iter().enumerate() {
+        if run.cancelled() {
+            return Err("cancelled".into());
+        }
+        run.progress(
+            "Reading TypeScript files",
+            u8::try_from(read * 100 / total).ok(),
+        );
+        // A `.d.ts` next to its `.ts` adds nothing.
+        if found.items.iter().any(|i| i.path == [job.module.clone()]) {
+            continue;
+        }
+        if let Some(item) = module_file(&job.full, job.module, &job.shown, &mut found) {
+            found.items.push(item);
+        }
+    }
+    Ok(found)
 }
 
 /// Source files under `dir`, relative to it, skipping `node_modules`,
@@ -189,9 +288,7 @@ fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> O
     for comment in &parsed.program.comments {
         if comment.is_jsdoc() {
             let (start, end) = (comment.span.start as usize, comment.span.end as usize);
-            let text = clean(&source[start..end]);
-            let lines = comment_lines(&source, start, end, &text);
-            docs.insert(comment.attached_to, (text, lines));
+            docs.insert(comment.attached_to, doc_of(&source, start, end, |_| false));
         }
     }
     let cx = Cx {
@@ -208,31 +305,55 @@ fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> O
     // one, documents the module.
     if let Some(first) = parsed.program.comments.iter().find(|c| c.is_jsdoc()) {
         let (start, end) = (first.span.start as usize, first.span.end as usize);
-        let text = clean(&source[start..end]);
+        let text = source[start..end].to_owned();
         if text.contains("@packageDocumentation")
             || text.contains("@module")
             || text.contains("@file")
             || text.contains("@fileoverview")
         {
-            let docs = strip_module_tags(&text);
-            item.docs_lines = comment_lines(&source, start, end, &docs);
-            item.docs = Some(docs);
+            let doc = doc_of(&source, start, end, |line| {
+                let t = line.trim();
+                t.starts_with("@packageDocumentation")
+                    || t.starts_with("@module")
+                    || t.starts_with("@file")
+            });
+            item.docs = Some(doc.text);
+            item.docs_map = doc.map;
+            item.docs_nodes = doc.nodes;
         }
     }
     item.members = cx.statements(&parsed.program.body, &[module]);
     Some(item)
 }
 
-/// Where each line of `docs`, cleaned from the JSDoc comment at
-/// `start..end` of `source`, starts there. Each line must be, in order,
-/// the content of a comment line (after `/**`, the leading `*` and one
-/// space, as [`clean`] removes them); empty otherwise ({@link} tags
-/// rewritten, say), as the text isn't the source's.
-fn comment_lines(source: &str, start: usize, end: usize, docs: &str) -> Vec<u32> {
+/// A doc comment's text with what maps it to the source.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Doc {
+    /// The text: delimiters and the leading `*` of each line removed, and
+    /// each `{@link}` tag a placeholder.
+    pub text: String,
+    /// Which bytes of `text` come from which bytes of the file.
+    pub map: Vec<DocSpan>,
+    /// What the placeholders stand for.
+    pub nodes: Vec<RecordedNode>,
+}
+
+/// The doc comment at `start..end` of `source`, cleaned: the lines
+/// `dropped` says so are left out, `{@link X}`, `{@link X | text}`,
+/// `{@link X text}` (and `@linkcode`, `@linkplain`) become placeholders
+/// of a `ts:obj` role node, or a link node for a URL.
+pub(crate) fn doc_of(
+    source: &str,
+    start: usize,
+    end: usize,
+    dropped: impl Fn(&str) -> bool,
+) -> Doc {
     let Some(comment) = source.get(start..end) else {
-        return Vec::new();
+        return Doc::default();
     };
-    let mut contents = Vec::new();
+    // The kept lines, joined, and where each starts in both texts.
+    let mut raw = String::new();
+    let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut at = start;
     for line in comment.split('\n') {
         let mut text = line.strip_suffix('\r').unwrap_or(line);
@@ -248,109 +369,126 @@ fn comment_lines(source: &str, start: usize, end: usize, docs: &str) -> Vec<u32>
             skip += 1 + usize::from(after.starts_with(' '));
         }
         let content = text.get(skip..).unwrap_or_default();
-        contents.push((at + skip, content));
+        if !dropped(content) {
+            if !starts.is_empty() {
+                raw.push('\n');
+            }
+            starts.push((raw.len(), at + skip));
+            raw.push_str(content);
+        }
         at += line.len() + 1;
     }
-    let mut out = Vec::new();
-    let mut next = 0;
-    for want in docs.lines() {
-        let found = contents
-            .iter()
-            .enumerate()
-            .skip(next)
-            .find_map(|(k, (at, c))| {
-                if c.trim() != want.trim() {
-                    return None;
+    let from = raw.len() - raw.trim_start().len();
+    let to = raw.trim_end().len().max(from);
+    let source_at = |pos: usize| -> usize {
+        let line = starts.partition_point(|(raw_start, _)| *raw_start <= pos);
+        let (raw_start, src) = starts[line.saturating_sub(1)];
+        src + pos - raw_start
+    };
+    let mut doc = Doc::default();
+    let plain = |doc: &mut Doc, a: usize, b: usize| {
+        let mut pos = a;
+        for piece in raw[a..b].split('\n') {
+            if !piece.is_empty() {
+                let (t, s) = (doc.text.len(), source_at(pos));
+                doc.text.push_str(piece);
+                if let (Ok(t0), Ok(t1), Ok(s0), Ok(s1)) = (
+                    u32::try_from(t),
+                    u32::try_from(t + piece.len()),
+                    u32::try_from(s),
+                    u32::try_from(s + piece.len()),
+                ) {
+                    doc.map.push(DocSpan {
+                        text: [t0, t1],
+                        source: [s0, s1],
+                    });
                 }
-                let offset = if want.is_empty() { 0 } else { c.find(want)? };
-                Some((k, at + offset))
-            });
-        let Some((k, offset)) = found else {
-            return Vec::new();
-        };
-        let Ok(offset) = u32::try_from(offset) else {
-            return Vec::new();
-        };
-        out.push(offset);
-        next = k + 1;
-    }
-    out
-}
-
-/// A JSDoc comment's text: delimiters and the leading `*` of each line
-/// removed, `{@link}` tags made into roles.
-pub(crate) fn clean(comment: &str) -> String {
-    let inner = comment.trim_start_matches("/**").trim_end_matches("*/");
-    let lines: Vec<String> = inner
-        .lines()
-        .map(|l| {
-            let t = l.trim_start();
-            match t.strip_prefix('*') {
-                Some(rest) => rest.strip_prefix(' ').unwrap_or(rest).to_owned(),
-                None => t.to_owned(),
             }
-        })
-        .collect();
-    links(lines.join("\n").trim())
-}
-
-/// `{@link X}`, `{@link X | text}`, `{@link X text}` (and `@linkcode`,
-/// `@linkplain`) to `` {ts:obj}`text <X>` `` roles, or Markdown links for
-/// URLs.
-fn links(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("{@link") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 6..];
-        let Some(end) = after.find('}') else {
-            out.push_str(&rest[start..]);
-            return out;
-        };
-        let body = after[..end]
-            .trim_start_matches("code")
-            .trim_start_matches("plain")
-            .trim();
-        let (target, label) = match body.split_once('|').or_else(|| body.split_once(' ')) {
-            Some((t, l)) => (t.trim(), Some(l.trim())),
-            None => (body, None),
-        };
-        if target.contains("://") {
-            match label {
-                Some(label) => out.push_str(&format!("[{label}]({target})")),
-                None => out.push_str(&format!("<{target}>")),
-            }
-        } else {
-            let target = target.replace('#', ".");
-            match label {
-                Some(label) => out.push_str(&format!("{{ts:obj}}`{label} <{target}>`")),
-                None => out.push_str(&format!("{{ts:obj}}`{target}`")),
+            pos += piece.len();
+            if pos < b {
+                doc.text.push('\n');
+                pos += 1;
             }
         }
-        rest = &after[end + 1..];
+    };
+    let mut cursor = from;
+    while let Some(found) = raw[cursor..to].find("{@link") {
+        let open = cursor + found;
+        let Some(close) = raw[open..to].find('}').map(|c| open + c) else {
+            break;
+        };
+        let Some(node) = link_node(&raw[open + 6..close]) else {
+            // Not a link: the text stays.
+            plain(&mut doc, cursor, open + 6);
+            cursor = open + 6;
+            continue;
+        };
+        plain(&mut doc, cursor, open);
+        let token = placeholder(doc.nodes.len());
+        let (t, s) = (doc.text.len(), source_at(open));
+        if let (Ok(t0), Ok(t1), Ok(s0), Ok(s1)) = (
+            u32::try_from(t),
+            u32::try_from(t + token.len()),
+            u32::try_from(s),
+            u32::try_from(source_at(close) + 1),
+        ) {
+            doc.map.push(DocSpan {
+                text: [t0, t1],
+                source: [s0, s1],
+            });
+        }
+        doc.text.push_str(&token);
+        doc.nodes.push(RecordedNode {
+            node,
+            original: raw[open..=close].to_owned(),
+        });
+        cursor = close + 1;
     }
-    out.push_str(rest);
-    out
+    plain(&mut doc, cursor, to);
+    doc
 }
 
-fn strip_module_tags(text: &str) -> String {
-    text.lines()
-        .filter(|l| {
-            let t = l.trim();
-            !(t.starts_with("@packageDocumentation")
-                || t.starts_with("@module")
-                || t.starts_with("@file"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_owned()
+/// What the text after `{@link` and before `}` stands for: a role to an
+/// item, or a link to a URL. `None` if it names nothing.
+fn link_node(body: &str) -> Option<DocNode> {
+    let mut body = body;
+    for tag in ["code", "plain"] {
+        if let Some(rest) = body.strip_prefix(tag)
+            && rest.starts_with(char::is_whitespace)
+        {
+            body = rest;
+        }
+    }
+    let body = body.trim();
+    let (target, label) = match body.split_once('|').or_else(|| body.split_once(' ')) {
+        Some((t, l)) => (
+            t.trim(),
+            Some(l.trim().to_owned()).filter(|l| !l.is_empty()),
+        ),
+        None => (body, None),
+    };
+    if target.is_empty() {
+        return None;
+    }
+    Some(if target.contains("://") {
+        DocNode::Link {
+            url: target.to_owned(),
+            title: label,
+        }
+    } else {
+        DocNode::Role {
+            domain: "ts".into(),
+            role: "obj".into(),
+            target: target.replace('#', "."),
+            title: label,
+        }
+    })
 }
 
 struct Cx<'s> {
     source: &'s str,
     file: &'s str,
-    docs: BTreeMap<u32, (String, Vec<u32>)>,
+    docs: BTreeMap<u32, Doc>,
 }
 
 impl Cx<'_> {
@@ -391,7 +529,7 @@ impl Cx<'_> {
             .unwrap_or_default()
     }
 
-    fn doc(&self, at: u32) -> Option<(String, Vec<u32>)> {
+    fn doc(&self, at: u32) -> Option<Doc> {
         self.docs.get(&at).cloned()
     }
 
@@ -409,9 +547,10 @@ impl Cx<'_> {
         };
         let mut item = Item::new(kind, path);
         item.construct = construct.map(str::to_owned);
-        if let Some((docs, lines)) = self.doc(doc_at).or_else(|| self.doc(span.start)) {
-            item.docs = Some(docs);
-            item.docs_lines = lines;
+        if let Some(doc) = self.doc(doc_at).or_else(|| self.doc(span.start)) {
+            item.docs = Some(doc.text);
+            item.docs_map = doc.map;
+            item.docs_nodes = doc.nodes;
         }
         if let Some(docs) = &item.docs
             && ["@internal", "@private", "@hidden", "@ignore"]
