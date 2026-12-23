@@ -30,7 +30,7 @@
 //!   sets `doc_format` and `doc_style` for its files, which any entry may
 //!   do.
 //! - **What is documented:** what a module exports (`export` declarations,
-//!   `export { a, b }`, `export default`); in a file without exports
+//!   `export { a, b }`, `export default`, `export =`); in a file without exports
 //!   (a script, or a `.d.ts` of globals), everything. Functions (and
 //!   `const f = (...) => ...`), classes with their constructors, methods,
 //!   accessors and fields, interfaces with their members, type aliases,
@@ -40,6 +40,15 @@
 //!   `private` and `#private` members are private, `protected` ones
 //!   protected; items whose doc comments are tagged `@internal`,
 //!   `@private`, `@hidden` or `@ignore` are private too.
+//! - **Re-exports** (`export { x } from "./x"`, `export * from`,
+//!   `export * as ns from`, `import` and then `export`): the entry file of
+//!   a package is enough, as the files it exports from are read too. What
+//!   they define has the name it is exported as (`my-package.Square`).
+//!   What a module exports by several names is documented by its own if
+//!   that is one of them; what it only exports as its default is `default`.
+//!   An
+//!   item of a file that is a module of its own (`paths` has it) is
+//!   documented there (`shapes.Square`), and both names lead to it.
 //! - **Doc comments** (`/** ... */`) are JSDoc's and TSDoc's
 //!   (`doc_style = "jsdoc"`): Markdown, with `@param`, `@returns`,
 //!   `@throws`, `@example`, `@deprecated` and the like as sections, and
@@ -73,6 +82,7 @@
 //! `doc_style`, `primary`, `groups`).
 
 mod extract;
+mod imports;
 #[cfg(test)]
 mod tests;
 
@@ -133,6 +143,10 @@ impl Language for TypeScript {
             files: found.files,
             diagnostics: found.diagnostics,
         })
+    }
+
+    fn reexports_are_names(&self) -> bool {
+        true
     }
 
     fn vocabulary(&self) -> Vocabulary {

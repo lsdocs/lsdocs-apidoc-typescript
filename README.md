@@ -70,12 +70,13 @@ version. It needs nothing besides itself at run time.
 
 ## Known limitations
 
-- Re-exports (`export * from`, `export { x } from`) and `export =` are
-  not followed.
+- Re-exports are followed through relative specifiers (`./shapes`), not
+  through packages, `paths` of a `tsconfig.json`, or `imports` of a
+  `package.json`.
 - JSDoc type annotations in plain JavaScript (`@param {T}`) are kept as
   documented text, not as signatures.
 
 ## TODO
 
-- [ ] Re-exports and `export =`.
+- [ ] Re-exports through `paths` of a `tsconfig.json`.
 - [ ] JSDoc types as signatures in plain JavaScript.
