@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
 use lsdocs_apidoc::{
     DocNode, DocSpan, Item, ItemKind, Location, Param, ParamKind, RecordedNode, Signature,
     Visibility, placeholder,
@@ -388,14 +389,72 @@ fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
-/// Whether a doc comment has a tag that makes its item private.
+/// Whether a doc comment has a tag that makes its item private, anywhere
+/// in its text but in code.
 fn is_private(docs: &str) -> bool {
-    docs.split('@').skip(1).any(|rest| {
-        let name = rest
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .next();
-        matches!(name, Some("internal" | "private" | "hidden" | "ignore"))
+    // The fence of the code block around the line, and where the content
+    // of the list item it started begins.
+    let mut open: Option<((char, usize), usize)> = None;
+    docs.lines().any(|line| {
+        if open.is_some_and(|(_, item)| leaves_item(item, line)) {
+            open = None;
+        }
+        if let Some((marker, _)) = open {
+            if closes(marker, line.trim_start()) {
+                open = None;
+            }
+            return false;
+        }
+        let item = list_content(line);
+        // A tag's own line may open one too (`@example ```ts`).
+        let content = line[item..].trim_start();
+        let after_tag = content
+            .strip_prefix('@')
+            .and_then(|tag| tag.split_once(char::is_whitespace))
+            .map(|(_, rest)| rest.trim_start());
+        if let Some(marker) = fence(content).or_else(|| after_tag.and_then(fence)) {
+            open = Some((marker, item));
+            return false;
+        }
+        has_private_tag(line)
     })
+}
+
+/// Whether one of the tags is in `line` outside inline code, not part of a
+/// word (`me@private.org`), an inline tag (`{@internal x}`) or a package's
+/// name (`@internal/x`).
+fn has_private_tag(line: &str) -> bool {
+    let mut at = 0;
+    while let Some(found) = line[at..].find(['`', '@']) {
+        let start = at + found;
+        let rest = &line[start..];
+        if rest.starts_with('`') {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            at = start + ticks;
+            // To the next run of as many; without one they are text.
+            let mut from = at;
+            while let Some(next) = line[from..].find('`') {
+                let run = &line[from + next..];
+                let len = run.len() - run.trim_start_matches('`').len();
+                from += next + len;
+                if len == ticks {
+                    at = from;
+                    break;
+                }
+            }
+            continue;
+        }
+        let end = rest[1..]
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map_or(rest.len(), |end| end + 1);
+        let part = rest[end..].starts_with('/')
+            || line[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '{');
+        if !part && matches!(&rest[1..end], "internal" | "private" | "hidden" | "ignore") {
+            return true;
+        }
+        at = start + 1;
+    }
+    false
 }
 
 /// The doc comment at `start..end` of `source`, cleaned: the lines
