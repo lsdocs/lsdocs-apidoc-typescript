@@ -204,6 +204,126 @@ fn namespaces_and_enums_declared_again_are_one_item() {
     assert_eq!(members(&items, "m.E"), public(&["A", "B"]));
 }
 
+/// `export { S as R }`: everything of the item has the exported name.
+#[test]
+fn a_renamed_export_has_one_name() {
+    let items = module(
+        "renamed",
+        "interface S<T> { other: number; get(): S<T> }\nenum type { S }\nabstract class C { m(): void {} }\nconst enum E { A }\nconst v = 1;\nexport { S as R, type as Kind, C as D, E as F, v as w };\n",
+    );
+    for (path, expected) in [
+        ("m.R", "interface R<T>"),
+        ("m.R.other", "other: number"),
+        ("m.Kind", "enum Kind"),
+        ("m.D", "abstract class D"),
+        ("m.F", "const enum F"),
+        ("m.w", "const w = 1"),
+    ] {
+        assert_eq!(sig(find(&items, path)), expected);
+    }
+    for path in ["m.R.get", "m.Kind.S", "m.D.m", "m.F.A"] {
+        find(&items, path);
+    }
+}
+
+/// A class and an interface of one name are one type.
+#[test]
+fn a_class_and_its_interface_are_one_item() {
+    let interface = "/** The interface. */\nexport interface P<T> extends Emitter, Base { y: number; x(a: string): void }\n";
+    let class = "/** The class. */\nexport class P<T> extends Base { x(): void {} }\n";
+    for text in [format!("{class}{interface}"), format!("{interface}{class}")] {
+        let items = module("merged-class", &text);
+        assert_eq!(items[0].members.len(), 1);
+        let p = find(&items, "m.P");
+        assert_eq!(p.kind, ItemKind::Class);
+        assert_eq!(p.docs.as_deref(), Some("The class."));
+        assert_eq!(sig(p), "class P<T> extends Base implements Emitter");
+        assert_eq!(p.bases, ["Base", "Emitter"]);
+        let mut names: Vec<&str> = p.members.iter().map(Item::name).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["x", "x", "y"]);
+    }
+    // Overloads stay; a property of both is one.
+    let interface = "export interface P { on(e: 'a'): this; on(e: 'b'): this; [k: string]: any; [k: number]: any; /** Z. */ z: number }\n";
+    let class = "export class P { static on(): void {} on(e: any): void {} z = 1 }\n";
+    for text in [format!("{class}{interface}"), format!("{interface}{class}")] {
+        let items = module("merged-class-overloads", &text);
+        let count = |name| {
+            let p = find(&items, "m.P");
+            p.members.iter().filter(|m| m.name() == name).count()
+        };
+        assert_eq!((count("on"), count("[index]"), count("z")), (4, 2, 1));
+        assert_eq!(find(&items, "m.P.z").docs.as_deref(), Some("Z."));
+        assert_eq!(sig(find(&items, "m.P.z")), "z = 1");
+    }
+    // The interface's comment, if the class has none.
+    let items = module(
+        "merged-class-docs",
+        "export class P {}\n/** The interface. */\nexport interface P { y: number }\n",
+    );
+    let p = find(&items, "m.P");
+    assert_eq!(p.docs.as_deref(), Some("The interface."));
+    assert_eq!(p.kind, ItemKind::Class);
+    // What is not exported stays apart from what is shown.
+    let items = module(
+        "merged-class-private",
+        "export class P {}\ninterface P { y: number }\n",
+    );
+    assert_eq!(find(&items, "m.P").visibility, Visibility::Public);
+    assert_eq!(find(&items, "m.P.y").visibility, Visibility::Private);
+}
+
+/// `namespace a.b` is `b` in `a`.
+#[test]
+fn a_dotted_namespace_is_nested() {
+    let items = module(
+        "dotted",
+        "/** Dotted. */\nexport namespace a.b { export const one = 1; }\nexport namespace a { export namespace b { export const two = 2; } export const c = 3; }\n",
+    );
+    assert_eq!(items[0].members.len(), 1);
+    assert_eq!(find(&items, "m.a").docs, None);
+    assert_eq!(members(&items, "m.a"), public(&["b", "c"]));
+    assert_eq!(find(&items, "m.a.b").docs.as_deref(), Some("Dotted."));
+    assert_eq!(members(&items, "m.a.b"), public(&["one", "two"]));
+}
+
+/// An internal dotted namespace leaves no empty one around it.
+#[test]
+fn an_internal_dotted_namespace_is_hidden_whole() {
+    let items = module(
+        "dotted-internal",
+        "/** @internal */\nexport namespace a.b.c { export const one = 1; }\n",
+    );
+    for path in ["m.a", "m.a.b", "m.a.b.c"] {
+        assert_eq!(find(&items, path).visibility, Visibility::Private, "{path}");
+    }
+}
+
+/// A link's text may start on the next line, or go on there.
+#[test]
+fn links_across_lines() {
+    for body in [
+        "X\n * the text",
+        "X the\n * text",
+        "X |\n * the text",
+        "\n * X the text",
+    ] {
+        let source = format!("/** See {{@link {body}}}. */");
+        let doc = doc_of(&source, 0, source.len(), |_| false);
+        assert_eq!(doc.nodes.len(), 1, "{body}");
+        assert_eq!(
+            doc.nodes[0].node,
+            DocNode::Role {
+                domain: "ts".into(),
+                role: "obj".into(),
+                target: "X".into(),
+                title: Some("the text".into()),
+            },
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn members_of_an_internal_declaration_stay_internal() {
     let hidden = "/** Hidden. @internal */\nexport interface I { a: number }\n";

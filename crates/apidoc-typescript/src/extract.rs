@@ -584,10 +584,14 @@ fn link_node(body: &str) -> Option<DocNode> {
         }
     }
     let body = body.trim();
-    let (target, label) = match body.split_once('|').or_else(|| body.split_once(' ')) {
+    let (target, label) = match body
+        .split_once('|')
+        .or_else(|| body.split_once(char::is_whitespace))
+    {
         Some((t, l)) => (
             t.trim(),
-            Some(l.trim().to_owned()).filter(|l| !l.is_empty()),
+            // It may go on over lines.
+            Some(l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()),
         ),
         None => (body, None),
     };
@@ -742,9 +746,7 @@ impl Cx<'_> {
             for mut item in declared {
                 if let Some(name) = exported_names.get(item.name()) {
                     // Documented under the name it is exported as.
-                    if let Some(last) = item.path.last_mut() {
-                        last.clone_from(name);
-                    }
+                    rename(&mut item, name);
                 } else if !exported && has_exports {
                     item.visibility = Visibility::Private;
                 }
@@ -869,36 +871,43 @@ impl Cx<'_> {
                     .collect()
             }
             Declaration::TSNamespaceDeclaration(n) => {
-                let mut item = self.item(
-                    ItemKind::Namespace,
-                    scope,
-                    n.id.name.as_str(),
-                    n.span,
-                    doc_at,
-                );
-                item.signature = Some(Signature {
-                    text: Some(format!("namespace {}", item.qualified("."))),
-                    ..Signature::default()
-                });
-                let mut body = &n.body;
-                let mut path = item.path.clone();
-                // `namespace a.b { }` nests.
-                loop {
-                    match body {
-                        TSNamespaceDeclarationBody::TSModuleBlock(block) => {
-                            item.members = self.statements(&block.body, &path);
-                            break;
-                        }
-                        TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => {
-                            path.push(inner.id.name.to_string());
-                            body = &inner.body;
-                        }
-                    }
-                }
-                vec![item]
+                vec![self.namespace(n.id.name.as_str(), &n.body, scope, n.span, doc_at)]
             }
             _ => Vec::new(),
         }
+    }
+
+    /// A namespace. `namespace a.b { }` is `b` in `a`, and its comment is
+    /// `b`'s.
+    fn namespace(
+        &self,
+        name: &str,
+        body: &TSNamespaceDeclarationBody<'_>,
+        scope: &[String],
+        span: Span,
+        doc_at: u32,
+    ) -> Item {
+        let mut item = self.item(ItemKind::Namespace, scope, name, span, doc_at);
+        item.signature = Some(namespace_signature(&item));
+        match body {
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => {
+                item.members = self.statements(&block.body, &item.path);
+            }
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => {
+                item.docs = None;
+                item.docs_map = Vec::new();
+                item.docs_nodes = Vec::new();
+                let inner = self.namespace(
+                    inner.id.name.as_str(),
+                    &inner.body,
+                    &item.path,
+                    span,
+                    doc_at,
+                );
+                item.members.push(inner);
+            }
+        }
+        item
     }
 
     fn declaration_interface(
@@ -1220,34 +1229,108 @@ fn visibility(accessibility: Option<TSAccessibility>, key: &PropertyKey<'_>) -> 
 /// The name of an index signature.
 const INDEX: &str = "[index]";
 
+/// The signature of a namespace.
+fn namespace_signature(item: &Item) -> Signature {
+    Signature {
+        text: Some(format!("namespace {}", item.qualified("."))),
+        ..Signature::default()
+    }
+}
+
+/// Gives `item` the name it is exported as, in its members' paths and its
+/// signature too.
+fn rename(item: &mut Item, name: &str) {
+    let old = std::mem::replace(
+        match item.path.last_mut() {
+            Some(last) => last,
+            None => return,
+        },
+        name.to_owned(),
+    );
+    // After the keyword, which may be the name of a type too.
+    if let Some(text) = item.signature.as_mut().and_then(|s| s.text.as_mut())
+        && let Some(keyword) = text.find(' ')
+        && let Some(at) = word(&text[keyword..], &old).map(|at| keyword + at)
+    {
+        text.replace_range(at..at + old.len(), name);
+    }
+    if item.kind == ItemKind::Namespace {
+        item.signature = Some(namespace_signature(item));
+    }
+    let at = item.path.len() - 1;
+    for member in &mut item.members {
+        rename_scope(member, at, name);
+    }
+}
+
+/// Gives the scope at `at` of `item`'s path, and of its members', a name.
+fn rename_scope(item: &mut Item, at: usize, name: &str) {
+    if let Some(scope) = item.path.get_mut(at) {
+        name.clone_into(scope);
+    }
+    if item.kind == ItemKind::Namespace {
+        item.signature = Some(namespace_signature(item));
+    }
+    for member in &mut item.members {
+        rename_scope(member, at, name);
+    }
+}
+
+/// Where the name `word` is in `text`, not as a part of another.
+fn word(text: &str, word: &str) -> Option<usize> {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .find(|&at| !text[..at].ends_with(part) && !text[at + word.len()..].starts_with(part))
+}
+
 /// Adds a declared item to its scope's. A name may be declared again: the
 /// overloads of a function are one item, and the declarations of an
-/// interface, a namespace or an enum are one with the members of all. The
-/// one shown is the first documented one among the most visible; the other
-/// doc comments are kept for their group tags.
+/// interface, a namespace or an enum are one with the members of all, as
+/// are a class and the interfaces of its name. The one shown is the first
+/// documented one among the most visible (or the class); the other doc
+/// comments are kept for their group tags.
 fn declare(items: &mut Vec<Item>, mut item: Item) {
+    let is_type = |i: &Item| matches!(i.kind, ItemKind::Class | ItemKind::Interface);
     let Some(existing) = items
         .iter_mut()
-        .find(|i| i.path == item.path && i.kind == item.kind)
+        .find(|i| i.path == item.path && (i.kind == item.kind || is_type(i) && is_type(&item)))
     else {
         items.push(item);
         return;
     };
-    let show_later = if item.visibility == existing.visibility {
-        existing.docs.is_none() && item.docs.is_some()
-    } else {
+    let both = existing.kind != item.kind;
+    let show_later = if item.visibility != existing.visibility {
         item.visibility.min_with(existing.visibility) == existing.visibility
+    } else if both {
+        item.kind == ItemKind::Class
+    } else {
+        existing.docs.is_none() && item.docs.is_some()
     };
-    if matches!(
-        item.kind,
-        ItemKind::Interface | ItemKind::Namespace | ItemKind::Enum
-    ) {
+    if both
+        || matches!(
+            item.kind,
+            ItemKind::Interface | ItemKind::Namespace | ItemKind::Enum
+        )
+    {
         merge(existing, &mut item);
     }
     if show_later {
         std::mem::swap(existing, &mut item);
     }
+    if both && item.visibility == existing.visibility {
+        take_docs(existing, &mut item);
+    }
     existing.add_overload_docs(item);
+}
+
+/// Gives `item` the doc comment of `other` if it has none.
+fn take_docs(item: &mut Item, other: &mut Item) {
+    if item.docs.is_none() {
+        item.docs = other.docs.take();
+        item.docs_map = std::mem::take(&mut other.docs_map);
+        item.docs_nodes = std::mem::take(&mut other.docs_nodes);
+    }
 }
 
 /// Gives two declarations of one item the members of both, and the bases.
@@ -1259,12 +1342,27 @@ fn merge(first: &mut Item, later: &mut Item) {
         }
     }
     let mut members = std::mem::take(&mut first.members);
-    for member in std::mem::take(&mut later.members) {
-        // An interface's overloads and index signatures are items of their
-        // own, though they share a name.
-        if first.kind == ItemKind::Interface
+    for mut member in std::mem::take(&mut later.members) {
+        if first.kind != later.kind {
+            // Overloads are items of their own, and so are index
+            // signatures; a property of both is the class's.
+            let same = members.iter_mut().find(|m| {
+                m.path == member.path && !m.kind.is_callable() && !member.kind.is_callable()
+            });
+            match same {
+                Some(same) if member.name() != INDEX => {
+                    if later.kind == ItemKind::Class {
+                        std::mem::swap(same, &mut member);
+                    }
+                    take_docs(same, &mut member);
+                }
+                _ => members.push(member),
+            }
+        } else if first.kind == ItemKind::Interface
             && (member.kind.is_callable() || member.name() == INDEX)
         {
+            // An interface's overloads and index signatures are items of
+            // their own, though they share a name.
             members.push(member);
         } else {
             declare(&mut members, member);
@@ -1273,7 +1371,32 @@ fn merge(first: &mut Item, later: &mut Item) {
     first.members.clone_from(&members);
     later.members = members;
     // The bases of a less visible declaration are not shown.
-    if first.kind == ItemKind::Interface && first.visibility == later.visibility {
+    if first.visibility != later.visibility {
+        return;
+    }
+    if first.kind != later.kind {
+        // A class is also what the interfaces of its name extend.
+        let (class, interface) = if first.kind == ItemKind::Class {
+            (first, later)
+        } else {
+            (later, first)
+        };
+        for base in &interface.bases {
+            if class.bases.contains(base) {
+                continue;
+            }
+            class.bases.push(base.clone());
+            if let Some(text) = class.signature.as_mut().and_then(|s| s.text.as_mut()) {
+                let before = if text.contains(" implements ") {
+                    ", "
+                } else {
+                    " implements "
+                };
+                text.push_str(before);
+                text.push_str(base);
+            }
+        }
+    } else if first.kind == ItemKind::Interface {
         let mut bases = first.bases.clone();
         for base in &later.bases {
             if !bases.contains(base) {
