@@ -133,6 +133,22 @@ fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
+#[test]
+fn overloads_keep_each_doc_comment_for_its_tags() {
+    let dir = site(
+        "overload-tags",
+        &[(
+            "m.ts",
+            "export function f(a: number): void;\n/** String. */\nexport function f(a: string): void;\n/**\n * Any.\n * @group g\n */\nexport function f(a: unknown): void {}\n",
+        )],
+    );
+    let found = extract(&[Entry::Path("m.ts".into())], &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let f = find(&found.items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("String."));
+    assert_eq!(f.overload_docs, ["Any.\n@group g"]);
+}
+
 fn sig(item: &Item) -> String {
     default_signature(item, ".")
 }

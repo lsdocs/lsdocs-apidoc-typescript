@@ -626,12 +626,15 @@ impl Cx<'_> {
                 } else if !exported && has_exports {
                     item.visibility = Visibility::Private;
                 }
-                // Overloads: the first (documented) declaration stays.
+                // Overloads: the first (documented) declaration stays, with
+                // the comments of the others for their group tags.
                 match items
                     .iter_mut()
                     .find(|i| i.path == item.path && i.kind == item.kind)
                 {
-                    Some(existing) if existing.docs.is_some() || item.docs.is_none() => {}
+                    Some(existing) if existing.docs.is_some() || item.docs.is_none() => {
+                        existing.add_overload_docs(item);
+                    }
                     Some(existing) => *existing = item,
                     None => items.push(item),
                 }
