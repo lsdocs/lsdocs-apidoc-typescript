@@ -369,9 +369,33 @@ impl Margin {
     }
 }
 
+/// `line` without the `*/` that closes a comment, more stars before it
+/// (`**/`) included.
+fn unclosed(line: &str) -> &str {
+    let Some(text) = line.strip_suffix("*/") else {
+        return line;
+    };
+    let rest = text.trim_end_matches('*');
+    if rest.is_empty() || rest.ends_with(char::is_whitespace) {
+        rest.trim_end()
+    } else {
+        text.trim_end()
+    }
+}
+
 /// How many bytes of spaces and tabs `line` starts with.
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// Whether a doc comment has a tag that makes its item private.
+fn is_private(docs: &str) -> bool {
+    docs.split('@').skip(1).any(|rest| {
+        let name = rest
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next();
+        matches!(name, Some("internal" | "private" | "hidden" | "ignore"))
+    })
 }
 
 /// The doc comment at `start..end` of `source`, cleaned: the lines
@@ -393,7 +417,7 @@ pub(crate) fn doc_of(
     let mut at = start;
     let text = |line: &'_ str| {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        line.strip_suffix("*/").unwrap_or(line).len()
+        unclosed(line).len()
     };
     let margin = Margin::of(comment.split('\n').skip(1).map(|l| &l[..text(l)]));
     for line in comment.split('\n') {
@@ -594,9 +618,7 @@ impl Cx<'_> {
             item.docs_nodes = doc.nodes;
         }
         if let Some(docs) = &item.docs
-            && ["@internal", "@private", "@hidden", "@ignore"]
-                .iter()
-                .any(|t| docs.contains(t))
+            && is_private(docs)
         {
             item.visibility = Visibility::Private;
         }

@@ -967,6 +967,11 @@ fn indentation_is_kept_without_stars() {
         ),
         ("/** One.\n * Two.\n *   - a\n */", "One.\nTwo.\n  - a"),
         ("/**\r\n  One.\r\n    two\r\n*/", "One.\n  two"),
+        // More stars may close it.
+        ("/**\n    One.\n\n    Two.\n**/", "One.\n\nTwo."),
+        ("/**\n * One.\n **/", "One."),
+        ("/** One. **/", "One."),
+        ("/** One **two***/", "One **two**"),
     ] {
         let source = format!("{comment}\nexport const X = 1;\n");
         let dir = site("indent", &[("m.ts", &source)]);
@@ -981,5 +986,23 @@ fn indentation_is_kept_without_stars() {
                 &source[span.source[0] as usize..span.source[1] as usize]
             );
         }
+    }
+}
+
+#[test]
+fn only_the_whole_tag_makes_private() {
+    for (docs, visibility) in [
+        ("A.\n@privateRemarks Slow.", Visibility::Public),
+        ("A.\n@internals", Visibility::Public),
+        ("A.\n@private", Visibility::Private),
+        ("A. @internal", Visibility::Private),
+        ("A.\n@private {number}", Visibility::Private),
+        ("A.\n@privateRemarks Slow.\n@private", Visibility::Private),
+    ] {
+        let source = format!("/** {docs} */\nexport const X = 1;\n");
+        let dir = site("private", &[("m.ts", &source)]);
+        let found = extract(&[Entry::Path("m.ts".into())], &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(find(&found.items, "m.X").visibility, visibility, "{docs}");
     }
 }
