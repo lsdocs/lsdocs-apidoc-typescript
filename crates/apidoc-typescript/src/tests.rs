@@ -228,6 +228,57 @@ fn members_of_an_internal_declaration_stay_internal() {
     }
 }
 
+#[test]
+fn the_most_visible_declaration_of_a_name_is_shown() {
+    let hidden = "/** H. @internal */\nexport interface I extends Secret {\n  /** Hidden. */\n  x: number;\n}\n";
+    let shown = "/** S. */\nexport interface I extends A { x: number }\n";
+    let third = "export interface I extends B { y: number }\n";
+    for (name, text, names) in [
+        (
+            "visible-last",
+            format!("{hidden}{shown}{third}"),
+            ["x", "y"],
+        ),
+        (
+            "visible-first",
+            format!("{shown}{third}{hidden}"),
+            ["x", "y"],
+        ),
+        (
+            "visible-around",
+            format!("{third}{hidden}{shown}"),
+            ["y", "x"],
+        ),
+    ] {
+        let items = module(name, &text);
+        assert_eq!(members(&items, "m.I"), public(&names), "{name}");
+        // A hidden declaration's bases are hidden too.
+        assert!(!sig(find(&items, "m.I")).contains("Secret"), "{name}");
+    }
+    let items = module(
+        "visible-function",
+        "/** H. @internal */\nexport function f(a: number): void;\nexport function f(a: string): void;\nexport namespace N { /** Local. */ function g(): void {} export const a = 1 }\nexport namespace N { export function g(): void {} }\n",
+    );
+    let f = find(&items, "m.f");
+    assert_eq!(f.visibility, Visibility::Public);
+    assert!(sig(f).contains("a: string"), "{}", sig(f));
+    assert_eq!(members(&items, "m.N"), public(&["g", "a"]));
+}
+
+#[test]
+fn index_signatures_of_merged_interfaces_are_all_kept() {
+    let items = module(
+        "merged-index",
+        "export interface I { [k: string]: unknown }\nexport interface I { [n: number]: string }\n",
+    );
+    let sigs: Vec<String> = find(&items, "m.I").members.iter().map(sig).collect();
+    assert_eq!(sigs.len(), 2, "{sigs:?}");
+    assert!(
+        sigs[0].contains("string") && sigs[1].contains("number"),
+        "{sigs:?}"
+    );
+}
+
 fn sig(item: &Item) -> String {
     default_signature(item, ".")
 }
