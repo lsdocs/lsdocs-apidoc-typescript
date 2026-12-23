@@ -241,7 +241,20 @@ fn a_class_and_its_interface_are_one_item() {
         assert_eq!(p.bases, ["Base", "Emitter"]);
         let mut names: Vec<&str> = p.members.iter().map(Item::name).collect();
         names.sort_unstable();
-        assert_eq!(names, ["x", "y"]);
+        assert_eq!(names, ["x", "x", "y"]);
+    }
+    // Overloads stay; a property of both is one.
+    let interface = "export interface P { on(e: 'a'): this; on(e: 'b'): this; [k: string]: any; [k: number]: any; /** Z. */ z: number }\n";
+    let class = "export class P { static on(): void {} on(e: any): void {} z = 1 }\n";
+    for text in [format!("{class}{interface}"), format!("{interface}{class}")] {
+        let items = module("merged-class-overloads", &text);
+        let count = |name| {
+            let p = find(&items, "m.P");
+            p.members.iter().filter(|m| m.name() == name).count()
+        };
+        assert_eq!((count("on"), count("[index]"), count("z")), (4, 2, 1));
+        assert_eq!(find(&items, "m.P.z").docs.as_deref(), Some("Z."));
+        assert_eq!(sig(find(&items, "m.P.z")), "z = 1");
     }
     // The interface's comment, if the class has none.
     let items = module(
@@ -272,6 +285,18 @@ fn a_dotted_namespace_is_nested() {
     assert_eq!(members(&items, "m.a"), public(&["b", "c"]));
     assert_eq!(find(&items, "m.a.b").docs.as_deref(), Some("Dotted."));
     assert_eq!(members(&items, "m.a.b"), public(&["one", "two"]));
+}
+
+/// An internal dotted namespace leaves no empty one around it.
+#[test]
+fn an_internal_dotted_namespace_is_hidden_whole() {
+    let items = module(
+        "dotted-internal",
+        "/** @internal */\nexport namespace a.b.c { export const one = 1; }\n",
+    );
+    for path in ["m.a", "m.a.b", "m.a.b.c"] {
+        assert_eq!(find(&items, path).visibility, Visibility::Private, "{path}");
+    }
 }
 
 /// A link's text may start on the next line, or go on there.

@@ -897,7 +897,6 @@ impl Cx<'_> {
                 item.docs = None;
                 item.docs_map = Vec::new();
                 item.docs_nodes = Vec::new();
-                item.visibility = Visibility::Public;
                 let inner = self.namespace(
                     inner.id.name.as_str(),
                     &inner.body,
@@ -1319,12 +1318,19 @@ fn declare(items: &mut Vec<Item>, mut item: Item) {
     if show_later {
         std::mem::swap(existing, &mut item);
     }
-    if both && existing.docs.is_none() && item.visibility == existing.visibility {
-        existing.docs = item.docs.take();
-        existing.docs_map = std::mem::take(&mut item.docs_map);
-        existing.docs_nodes = std::mem::take(&mut item.docs_nodes);
+    if both && item.visibility == existing.visibility {
+        take_docs(existing, &mut item);
     }
     existing.add_overload_docs(item);
+}
+
+/// Gives `item` the doc comment of `other` if it has none.
+fn take_docs(item: &mut Item, other: &mut Item) {
+    if item.docs.is_none() {
+        item.docs = other.docs.take();
+        item.docs_map = std::mem::take(&mut other.docs_map);
+        item.docs_nodes = std::mem::take(&mut other.docs_nodes);
+    }
 }
 
 /// Gives two declarations of one item the members of both, and the bases.
@@ -1336,13 +1342,27 @@ fn merge(first: &mut Item, later: &mut Item) {
         }
     }
     let mut members = std::mem::take(&mut first.members);
-    for member in std::mem::take(&mut later.members) {
-        // An interface's overloads and index signatures are items of their
-        // own, though they share a name.
-        if first.kind == ItemKind::Interface
-            && later.kind == ItemKind::Interface
+    for mut member in std::mem::take(&mut later.members) {
+        if first.kind != later.kind {
+            // Overloads are items of their own, and so are index
+            // signatures; a property of both is the class's.
+            let same = members.iter_mut().find(|m| {
+                m.path == member.path && !m.kind.is_callable() && !member.kind.is_callable()
+            });
+            match same {
+                Some(same) if member.name() != INDEX => {
+                    if later.kind == ItemKind::Class {
+                        std::mem::swap(same, &mut member);
+                    }
+                    take_docs(same, &mut member);
+                }
+                _ => members.push(member),
+            }
+        } else if first.kind == ItemKind::Interface
             && (member.kind.is_callable() || member.name() == INDEX)
         {
+            // An interface's overloads and index signatures are items of
+            // their own, though they share a name.
             members.push(member);
         } else {
             declare(&mut members, member);
