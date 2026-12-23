@@ -1,7 +1,7 @@
 //! TypeScript (and JavaScript) source to API items, statically, with the
 //! oxc parser. Types are kept as written; nothing is type-checked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
@@ -10,6 +10,7 @@ use lsdocs_apidoc::{
     Visibility, placeholder,
 };
 use lsdocs_apidoc_plugin::Run;
+use lsdocs_apidoc_plugin::reexports::{self, Module};
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -20,6 +21,8 @@ use oxc_ast::ast::{
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
+
+use crate::imports;
 
 /// Values longer than this are cut (`...`).
 const MAX_VALUE: usize = 80;
@@ -61,7 +64,7 @@ impl Entry {
 
 /// `path` with `/` separators, without `.` segments or a trailing `/`,
 /// and with each `..` folded into the segment before it.
-fn normalise(path: &str) -> String {
+pub(crate) fn normalise(path: &str) -> String {
     let path = path.replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
@@ -94,7 +97,7 @@ pub(crate) struct Found {
 }
 
 /// Extensions of the files read, longest first.
-const EXTENSIONS: &[&str] = &[
+pub(crate) const EXTENSIONS: &[&str] = &[
     ".d.mts", ".d.cts", ".d.ts", ".mts", ".cts", ".tsx", ".ts", ".mjs", ".cjs", ".jsx", ".js",
 ];
 
@@ -114,6 +117,7 @@ struct Job {
 /// directory every module below it (named by their paths in it). A file
 /// is named by the longest entry holding it that names modules: an entry
 /// without `module` inside another only sets syntax, so it adds nothing.
+/// A file no entry holds is only read for what the others export of it.
 /// Returns `Err` once `run` is cancelled.
 pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found, String> {
     let mut found = Found::default();
@@ -198,6 +202,22 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         }
     }
     let total = jobs.len();
+    // The module each file is.
+    let modules_of: BTreeMap<String, String> = jobs
+        .iter()
+        .map(|job| (file_key(&job.full), job.module.clone()))
+        .collect();
+    let names: BTreeSet<&String> = modules_of.values().collect();
+    // The path of the module `specifier` names in `file`: that of a file no
+    // entry holds is the file's.
+    let resolve = |file: &Path, specifier: &str| match imports::file_of(file, specifier) {
+        Some(found) => {
+            let key = file_key(&found);
+            modules_of.get(&key).cloned().unwrap_or(key)
+        }
+        None => specifier.to_owned(),
+    };
+    let mut modules: Vec<Module> = Vec::new();
     for (read, job) in jobs.into_iter().enumerate() {
         if run.cancelled() {
             return Err("cancelled".into());
@@ -207,14 +227,63 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
             u8::try_from(read * 100 / total).ok(),
         );
         // A `.d.ts` next to its `.ts` adds nothing.
-        if found.items.iter().any(|i| i.path == [job.module.clone()]) {
+        if modules.iter().any(|m| m.item.path == [job.module.clone()]) {
             continue;
         }
-        if let Some(item) = module_file(&job.full, job.module, &job.shown, &mut found) {
-            found.items.push(item);
-        }
+        modules.extend(module_file(
+            &job.full, job.module, &job.shown, true, &resolve, &mut found,
+        ));
     }
+    let base = file_key(root);
+    reexports::resolve(&mut modules, &imports::TypeScript, &mut |path| {
+        let [key] = path else {
+            return None;
+        };
+        // A package's name is no file, nor is one of a module that could
+        // not be read.
+        if run.cancelled() || names.contains(key) || !key.contains('/') {
+            return None;
+        }
+        let full = Path::new(key);
+        if !full.is_absolute() || !full.is_file() {
+            return None;
+        }
+        let shown = relative(&base, key);
+        module_file(full, key.clone(), &shown, false, &resolve, &mut found)
+    });
+    if run.cancelled() {
+        return Err("cancelled".into());
+    }
+    found.items = modules
+        .into_iter()
+        .filter(|m| m.documented)
+        .map(|m| m.item)
+        .collect();
     Ok(found)
+}
+
+/// The path of a file, to tell files apart by.
+fn file_key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let normal = normalise(&text);
+    if text.starts_with('/') {
+        format!("/{normal}")
+    } else {
+        normal
+    }
+}
+
+/// The file `key` as seen from the directory `base`, both as [`file_key`]
+/// has them.
+fn relative(base: &str, key: &str) -> String {
+    let (from, to): (Vec<&str>, Vec<&str>) = (base.split('/').collect(), key.split('/').collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return key.to_owned();
+    }
+    let mut parts = vec![".."; from.len() - shared];
+    parts.extend(&to[shared..]);
+    parts.join("/")
 }
 
 /// Source files under `dir`, relative to it, skipping `node_modules`,
@@ -259,7 +328,15 @@ fn line_of(source: &str, at: u32) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
-fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> Option<Item> {
+/// Reads one file. `resolve` finds the module a specifier in it names.
+fn module_file(
+    file: &Path,
+    module: String,
+    shown: &str,
+    documented: bool,
+    resolve: &dyn Fn(&Path, &str) -> String,
+    found: &mut Found,
+) -> Option<Module> {
     found.files.push(shown.to_owned());
     let source = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -323,8 +400,21 @@ fn module_file(file: &Path, module: String, shown: &str, found: &mut Found) -> O
             item.docs_nodes = doc.nodes;
         }
     }
-    item.members = cx.statements(&parsed.program.body, &[module]);
-    Some(item)
+    let body = &parsed.program.body;
+    item.members = cx.statements(body, std::slice::from_ref(&module));
+    let members = &item.members;
+    let imports = imports::read(
+        &cx,
+        body,
+        &module,
+        &|specifier| resolve(file, specifier),
+        &|name| members.iter().any(|m| m.name() == name),
+    );
+    Some(Module {
+        item,
+        documented,
+        imports,
+    })
 }
 
 /// A doc comment's text with what maps it to the source.
@@ -613,7 +703,7 @@ fn link_node(body: &str) -> Option<DocNode> {
     })
 }
 
-struct Cx<'s> {
+pub(crate) struct Cx<'s> {
     source: &'s str,
     file: &'s str,
     docs: BTreeMap<u32, Doc>,
@@ -661,6 +751,13 @@ impl Cx<'_> {
         self.docs.get(&at).cloned()
     }
 
+    pub(crate) fn location(&self, span: Span) -> Option<Location> {
+        Some(Location {
+            file: self.file.to_owned(),
+            line: Some(line_of(self.source, span.start)),
+        })
+    }
+
     fn item(&self, kind: ItemKind, scope: &[String], name: &str, span: Span, doc_at: u32) -> Item {
         let mut path = scope.to_vec();
         path.push(name.to_owned());
@@ -685,10 +782,7 @@ impl Cx<'_> {
         {
             item.visibility = Visibility::Private;
         }
-        item.location = Some(Location {
-            file: self.file.to_owned(),
-            line: Some(line_of(self.source, span.start)),
-        });
+        item.location = self.location(span);
         item
     }
 
@@ -709,14 +803,8 @@ impl Cx<'_> {
         });
         // `export { local as exported }`: local names and what they are
         // exported as.
-        let mut exported_names = BTreeMap::new();
-        for statement in body {
-            if let Statement::ExportNamedDeclaration(e) = statement {
-                for spec in &e.specifiers {
-                    exported_names.insert(export_name(&spec.local), export_name(&spec.exported));
-                }
-            }
-        }
+        let exported_names: BTreeMap<String, String> =
+            imports::exported_names(body).into_iter().collect();
         let mut items: Vec<Item> = Vec::new();
         for statement in body {
             let (declared, exported) = match statement {
@@ -1230,7 +1318,7 @@ fn visibility(accessibility: Option<TSAccessibility>, key: &PropertyKey<'_>) -> 
 const INDEX: &str = "[index]";
 
 /// The signature of a namespace.
-fn namespace_signature(item: &Item) -> Signature {
+pub(crate) fn namespace_signature(item: &Item) -> Signature {
     Signature {
         text: Some(format!("namespace {}", item.qualified("."))),
         ..Signature::default()
@@ -1239,7 +1327,7 @@ fn namespace_signature(item: &Item) -> Signature {
 
 /// Gives `item` the name it is exported as, in its members' paths and its
 /// signature too.
-fn rename(item: &mut Item, name: &str) {
+pub(crate) fn rename(item: &mut Item, name: &str) {
     let old = std::mem::replace(
         match item.path.last_mut() {
             Some(last) => last,
@@ -1459,7 +1547,7 @@ fn binding_name<'a>(pattern: &'a BindingPattern<'a>) -> Option<&'a str> {
     pattern.get_identifier_name().map(|n| n.as_str())
 }
 
-fn export_name(name: &ModuleExportName<'_>) -> String {
+pub(crate) fn export_name(name: &ModuleExportName<'_>) -> String {
     match name {
         ModuleExportName::IdentifierName(n) => n.name.to_string(),
         ModuleExportName::IdentifierReference(n) => n.name.to_string(),
