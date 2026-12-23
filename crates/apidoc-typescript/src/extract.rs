@@ -626,18 +626,7 @@ impl Cx<'_> {
                 } else if !exported && has_exports {
                     item.visibility = Visibility::Private;
                 }
-                // Overloads: the first (documented) declaration stays, with
-                // the comments of the others for their group tags.
-                match items
-                    .iter_mut()
-                    .find(|i| i.path == item.path && i.kind == item.kind)
-                {
-                    Some(existing) if existing.docs.is_some() || item.docs.is_none() => {
-                        existing.add_overload_docs(item);
-                    }
-                    Some(existing) => *existing = item,
-                    None => items.push(item),
-                }
+                declare(&mut items, item);
             }
         }
         items
@@ -805,15 +794,11 @@ impl Cx<'_> {
         );
         let generics = self.generics(&i.type_parameters);
         item.bases = i.extends.iter().map(|e| self.flat(e.span)).collect();
-        let mut text = format!("interface {}{}", i.id.name, angle(&generics));
-        if !item.bases.is_empty() {
-            text.push_str(&format!(" extends {}", item.bases.join(", ")));
-        }
-        item.signature = Some(Signature {
+        item.signature = Some(interface_signature(
+            i.id.name.as_str(),
             generics,
-            text: Some(text),
-            ..Signature::default()
-        });
+            &item.bases,
+        ));
         for member in &i.body.body {
             if let Some(m) = self.signature_member(member, &item.path) {
                 item.members.push(m);
@@ -876,7 +861,7 @@ impl Cx<'_> {
             }
             TSSignature::TSIndexSignature(s) => {
                 let text = self.flat(s.span).trim_end_matches([';', ',']).to_owned();
-                let mut item = self.item(ItemKind::Field, scope, "[index]", s.span, s.span.start);
+                let mut item = self.item(ItemKind::Field, scope, INDEX, s.span, s.span.start);
                 item.signature = Some(Signature {
                     text: Some(text),
                     ..Signature::default()
@@ -1107,6 +1092,90 @@ fn visibility(accessibility: Option<TSAccessibility>, key: &PropertyKey<'_>) -> 
         Some(TSAccessibility::Private) => Visibility::Private,
         Some(TSAccessibility::Protected) => Visibility::Protected,
         _ => Visibility::Public,
+    }
+}
+
+/// The name of an index signature.
+const INDEX: &str = "[index]";
+
+/// Adds a declared item to its scope's. A name may be declared again: the
+/// overloads of a function are one item, and the declarations of an
+/// interface, a namespace or an enum are one with the members of all. The
+/// one shown is the first documented one among the most visible; the other
+/// doc comments are kept for their group tags.
+fn declare(items: &mut Vec<Item>, mut item: Item) {
+    let Some(existing) = items
+        .iter_mut()
+        .find(|i| i.path == item.path && i.kind == item.kind)
+    else {
+        items.push(item);
+        return;
+    };
+    let show_later = if item.visibility == existing.visibility {
+        existing.docs.is_none() && item.docs.is_some()
+    } else {
+        item.visibility.min_with(existing.visibility) == existing.visibility
+    };
+    if matches!(
+        item.kind,
+        ItemKind::Interface | ItemKind::Namespace | ItemKind::Enum
+    ) {
+        merge(existing, &mut item);
+    }
+    if show_later {
+        std::mem::swap(existing, &mut item);
+    }
+    existing.add_overload_docs(item);
+}
+
+/// Gives two declarations of one item the members of both, and the bases.
+fn merge(first: &mut Item, later: &mut Item) {
+    // What a less visible declaration adds is no more visible than it.
+    for one in [&mut *first, &mut *later] {
+        for member in &mut one.members {
+            member.visibility = member.visibility.min_with(one.visibility);
+        }
+    }
+    let mut members = std::mem::take(&mut first.members);
+    for member in std::mem::take(&mut later.members) {
+        // An interface's overloads and index signatures are items of their
+        // own, though they share a name.
+        if first.kind == ItemKind::Interface
+            && (member.kind.is_callable() || member.name() == INDEX)
+        {
+            members.push(member);
+        } else {
+            declare(&mut members, member);
+        }
+    }
+    first.members.clone_from(&members);
+    later.members = members;
+    // The bases of a less visible declaration are not shown.
+    if first.kind == ItemKind::Interface && first.visibility == later.visibility {
+        let mut bases = first.bases.clone();
+        for base in &later.bases {
+            if !bases.contains(base) {
+                bases.push(base.clone());
+            }
+        }
+        for one in [first, later] {
+            let generics = one.signature.take().map_or_else(Vec::new, |s| s.generics);
+            one.signature = Some(interface_signature(one.name(), generics, &bases));
+            one.bases.clone_from(&bases);
+        }
+    }
+}
+
+/// The signature `interface Name<T> extends A, B`.
+fn interface_signature(name: &str, generics: Vec<String>, bases: &[String]) -> Signature {
+    let mut text = format!("interface {name}{}", angle(&generics));
+    if !bases.is_empty() {
+        text.push_str(&format!(" extends {}", bases.join(", ")));
+    }
+    Signature {
+        generics,
+        text: Some(text),
+        ..Signature::default()
     }
 }
 
