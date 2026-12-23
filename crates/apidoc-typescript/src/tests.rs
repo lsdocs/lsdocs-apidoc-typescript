@@ -724,7 +724,10 @@ async fn group_tag_is_read_and_removed() {
     let out = build_in(
         Some(&root),
         json!({"paths": ["src/m.ts"], "groups": {"rest": ["m.oth*"]}}),
-        &[("a.md", "```{ts:auto-group} Unit helpers\n```\n")],
+        &[(
+            "a.md",
+            "```{ts:auto-group} Unit helpers\n```\n\nBy pattern:\n\n```{ts:auto-group} rest\n```\n",
+        )],
     )
     .await;
     let _ = std::fs::remove_dir_all(&root);
@@ -741,5 +744,8 @@ async fn group_tag_is_read_and_removed() {
         "{text}"
     );
     assert!(!text.contains("group") && !text.contains("Unit"), "{text}");
-    assert!(!text.contains("Another."), "{text}");
+    let (tagged, by_pattern) = text.split_once("By pattern:").unwrap();
+    assert!(!tagged.contains("Another."), "{text}");
+    assert!(by_pattern.contains("Another."), "{text}");
+    assert!(!by_pattern.contains("Scales it."), "{text}");
 }

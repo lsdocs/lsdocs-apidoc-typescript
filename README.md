@@ -14,7 +14,8 @@ documentation (https://lsdocs.github.io, "apidoc-typescript").
 
 ## Groups
 
-A doc comment tags its item with a group (`@ingroup a b` with several):
+A line of its own in a doc comment tags the item with a group (`@ingroup a b`
+with several):
 
 ```ts
 /**
