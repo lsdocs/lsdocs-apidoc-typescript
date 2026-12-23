@@ -149,6 +149,85 @@ fn overloads_keep_each_doc_comment_for_its_tags() {
     assert_eq!(f.overload_docs, ["Any.\n@group g"]);
 }
 
+/// The items of the module `m`, whose source is `text`.
+fn module(name: &str, text: &str) -> Vec<Item> {
+    let dir = site(name, &[("m.ts", text)]);
+    let found = extract(&[Entry::Path("m.ts".into())], &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    found.items
+}
+
+/// The names of the members of the item at `path`, with their visibility.
+fn members(items: &[Item], path: &str) -> Vec<(String, Visibility)> {
+    find(items, path)
+        .members
+        .iter()
+        .map(|m| (m.name().to_owned(), m.visibility))
+        .collect()
+}
+
+fn public(names: &[&str]) -> Vec<(String, Visibility)> {
+    names
+        .iter()
+        .map(|n| ((*n).to_owned(), Visibility::Public))
+        .collect()
+}
+
+#[test]
+fn an_interface_declared_again_is_one_item() {
+    let items = module(
+        "merged-interface",
+        "export interface I<T> extends A { a: T; same: number; f(x: number): void }\n/**\n * Documented.\n * @group g\n */\nexport interface I<T> extends B, A {\n  b: T;\n  /** The same. */\n  same: number;\n  f(x: string): void;\n}\n/** Third. */\nexport interface I<T> { c: T }\n",
+    );
+    assert_eq!(items[0].members.len(), 1);
+    let i = find(&items, "m.I");
+    assert_eq!(
+        members(&items, "m.I"),
+        public(&["a", "same", "f", "b", "f", "c"])
+    );
+    assert_eq!(i.docs.as_deref(), Some("Documented.\n@group g"));
+    assert_eq!(i.overload_docs, ["Third."]);
+    assert_eq!(i.bases, ["A", "B"]);
+    assert_eq!(sig(i), "interface I<T> extends A, B");
+    assert_eq!(find(&items, "m.I.same").docs.as_deref(), Some("The same."));
+}
+
+#[test]
+fn namespaces_and_enums_declared_again_are_one_item() {
+    let items = module(
+        "merged-namespace",
+        "/** N. */\nexport namespace N {\n  export interface I { a: number }\n  export function f(): void;\n}\nexport namespace N {\n  export interface I { b: number }\n  export function g(): void;\n}\nexport enum E { A }\nexport enum E { B = 1 }\n",
+    );
+    assert_eq!(members(&items, "m.N"), public(&["I", "f", "g"]));
+    assert_eq!(members(&items, "m.N.I"), public(&["a", "b"]));
+    assert_eq!(members(&items, "m.E"), public(&["A", "B"]));
+}
+
+#[test]
+fn members_of_an_internal_declaration_stay_internal() {
+    let hidden = "/** Hidden. @internal */\nexport interface I { a: number }\n";
+    let shown = "/** Shown. */\nexport interface I { b: number }\n";
+    let (a, b) = (
+        ("a".to_owned(), Visibility::Private),
+        ("b".to_owned(), Visibility::Public),
+    );
+    for (name, text, expected) in [
+        (
+            "internal-first",
+            format!("{hidden}{shown}"),
+            [a.clone(), b.clone()],
+        ),
+        ("internal-last", format!("{shown}{hidden}"), [b, a]),
+    ] {
+        let items = module(name, &text);
+        let i = find(&items, "m.I");
+        assert_eq!(i.visibility, Visibility::Public);
+        assert_eq!(i.docs.as_deref(), Some("Shown."));
+        assert_eq!(members(&items, "m.I"), expected);
+    }
+}
+
 fn sig(item: &Item) -> String {
     default_signature(item, ".")
 }

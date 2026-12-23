@@ -34,7 +34,9 @@
 //!   (a script, or a `.d.ts` of globals), everything. Functions (and
 //!   `const f = (...) => ...`), classes with their constructors, methods,
 //!   accessors and fields, interfaces with their members, type aliases,
-//!   enums, constants and variables, namespaces. `private` and
+//!   enums, constants and variables, namespaces. An interface, namespace
+//!   or enum declared several times in a file is one item with the members
+//!   of all, documented by the first comment. `private` and
 //!   `#private` members are private, `protected` ones protected; doc
 //!   comments tagged `@internal`, `@private`, `@hidden` or `@ignore` too.
 //! - **Doc comments** (`/** ... */`) are TSDoc / JSDoc: Markdown, with

@@ -626,18 +626,7 @@ impl Cx<'_> {
                 } else if !exported && has_exports {
                     item.visibility = Visibility::Private;
                 }
-                // Overloads: the first (documented) declaration stays, with
-                // the comments of the others for their group tags.
-                match items
-                    .iter_mut()
-                    .find(|i| i.path == item.path && i.kind == item.kind)
-                {
-                    Some(existing) if existing.docs.is_some() || item.docs.is_none() => {
-                        existing.add_overload_docs(item);
-                    }
-                    Some(existing) => *existing = item,
-                    None => items.push(item),
-                }
+                declare(&mut items, item);
             }
         }
         items
@@ -805,15 +794,11 @@ impl Cx<'_> {
         );
         let generics = self.generics(&i.type_parameters);
         item.bases = i.extends.iter().map(|e| self.flat(e.span)).collect();
-        let mut text = format!("interface {}{}", i.id.name, angle(&generics));
-        if !item.bases.is_empty() {
-            text.push_str(&format!(" extends {}", item.bases.join(", ")));
-        }
-        item.signature = Some(Signature {
+        item.signature = Some(interface_signature(
+            i.id.name.as_str(),
             generics,
-            text: Some(text),
-            ..Signature::default()
-        });
+            &item.bases,
+        ));
         for member in &i.body.body {
             if let Some(m) = self.signature_member(member, &item.path) {
                 item.members.push(m);
@@ -1107,6 +1092,85 @@ fn visibility(accessibility: Option<TSAccessibility>, key: &PropertyKey<'_>) -> 
         Some(TSAccessibility::Private) => Visibility::Private,
         Some(TSAccessibility::Protected) => Visibility::Protected,
         _ => Visibility::Public,
+    }
+}
+
+/// Adds a declared item to its scope's. A name may be declared again: the
+/// overloads of a function are one item, the first documented one, and the
+/// declarations of an interface, a namespace or an enum are one with the
+/// members of all. The other doc comments are kept for their group tags.
+fn declare(items: &mut Vec<Item>, item: Item) {
+    let Some(existing) = items
+        .iter_mut()
+        .find(|i| i.path == item.path && i.kind == item.kind)
+    else {
+        items.push(item);
+        return;
+    };
+    if matches!(
+        item.kind,
+        ItemKind::Interface | ItemKind::Namespace | ItemKind::Enum
+    ) {
+        merge(existing, item);
+    } else if existing.docs.is_some() || item.docs.is_none() {
+        existing.add_overload_docs(item);
+    } else {
+        *existing = item;
+    }
+}
+
+/// Merges `later`, another declaration of `into`, into it. The one shown is
+/// the first documented one among the most visible.
+fn merge(into: &mut Item, mut later: Item) {
+    let visibility = into.visibility;
+    // What a less visible declaration adds is no more visible than it.
+    for one in [&mut *into, &mut later] {
+        for member in &mut one.members {
+            member.visibility = member.visibility.min_with(one.visibility);
+        }
+    }
+    let mut members = std::mem::take(&mut into.members);
+    for member in std::mem::take(&mut later.members) {
+        if member.kind.is_callable() && into.kind == ItemKind::Interface {
+            // An interface's overloads are items of their own.
+            members.push(member);
+        } else {
+            declare(&mut members, member);
+        }
+    }
+    let mut bases = std::mem::take(&mut into.bases);
+    for base in std::mem::take(&mut later.bases) {
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    let show_later = if later.visibility == visibility {
+        into.docs.is_none() && later.docs.is_some()
+    } else {
+        later.visibility.min_with(visibility) == visibility
+    };
+    if show_later {
+        std::mem::swap(into, &mut later);
+    }
+    into.add_overload_docs(later);
+    into.members = members;
+    into.bases = bases;
+    if into.kind == ItemKind::Interface {
+        let generics = into.signature.take().map_or_else(Vec::new, |s| s.generics);
+        into.signature = Some(interface_signature(into.name(), generics, &into.bases));
+    }
+}
+
+/// The signature `interface Name<T> extends A, B`.
+fn interface_signature(name: &str, generics: Vec<String>, bases: &[String]) -> Signature {
+    let mut text = format!("interface {name}{}", angle(&generics));
+    if !bases.is_empty() {
+        text.push_str(&format!(" extends {}", bases.join(", ")));
+    }
+    Signature {
+        generics,
+        text: Some(text),
+        ..Signature::default()
     }
 }
 
