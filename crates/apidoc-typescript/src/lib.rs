@@ -43,7 +43,10 @@
 //! - **Re-exports** (`export { x } from "./x"`, `export * from`,
 //!   `export * as ns from`, `import` and then `export`): the entry file of
 //!   a package is enough, as the files it exports from are read too. What
-//!   they define has the name it is exported as (`my-package.Square`). An
+//!   they define has the name it is exported as (`my-package.Square`).
+//!   What a module exports by several names is documented by its own if
+//!   that is one of them; what it only exports as its default is `default`.
+//!   An
 //!   item of a file that is a module of its own (`paths` has it) is
 //!   documented there (`shapes.Square`), and both names lead to it.
 //! - **Doc comments** (`/** ... */`) are JSDoc's and TSDoc's

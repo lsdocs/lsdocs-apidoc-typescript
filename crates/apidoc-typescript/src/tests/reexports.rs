@@ -189,7 +189,7 @@ fn exports_of_local_names() {
             "c.lib -> b.lib: export { default as lib } from \"./b\"",
             "c.default -> a.default: export { default } from \"./a\"",
             "d",
-            "d.lib -> b: export * as lib from \"./b\"",
+            "d.lib -> b.lib: export * as lib from \"./b\"",
         ]
     );
 }
@@ -222,5 +222,104 @@ fn specifiers_name_declarations() {
             "m.d: const d: 1",
             "m.e: const e: 1"
         ]
+    );
+}
+
+/// An item exported by its name keeps it, whatever else it is exported as.
+#[test]
+fn items_keep_their_names() {
+    let (items, _) = found(
+        "names",
+        &[
+            ("a.ts", ""),
+            ("b.ts", ""),
+            ("c.ts", ""),
+            ("index.ts", "geo"),
+        ],
+        &[
+            ("a.ts", "export class Foo {}\nexport default Foo;\n"),
+            ("b.ts", "class B {}\nexport default B;\nexport { B };\n"),
+            (
+                "c.ts",
+                "export function g(): void {}\nexport const x = 1, y = 2;\nexport { g as h, x as default };\n",
+            ),
+            (
+                "index.ts",
+                "export { Sq, Sq as S2 } from \"./sq\";\nexport { default as Only } from \"./only\";\n",
+            ),
+            ("sq.ts", "export class Sq {}\nexport default Sq;\n"),
+            ("only.ts", "const Inner = () => 1;\nexport default Inner;\n"),
+        ],
+    );
+    assert_eq!(
+        items,
+        [
+            "a",
+            "a.Foo: class Foo",
+            "a.default -> a.Foo: export { Foo as default }",
+            "b",
+            "b.B: class B",
+            "b.default -> b.B: export { B as default }",
+            "c",
+            "c.g: function g(): void",
+            "c.x: const x = 1",
+            "c.y: const y = 2",
+            "c.h -> c.g: export { g as h }",
+            "c.default -> c.x: export { x as default }",
+            "geo",
+            "geo.Sq: class Sq",
+            "geo.S2 -> geo.Sq: export { Sq as S2 } from \"./sq\"",
+            "geo.Only: function Only()",
+        ]
+    );
+}
+
+/// All of a module that has `export =` is what it exports.
+#[test]
+fn require_takes_what_a_module_is() {
+    let (items, _) = found(
+        "require",
+        &[("index.ts", "geo")],
+        &[
+            (
+                "index.ts",
+                "import g = require(\"./g\");\nimport * as h from \"./h\";\nexport { g, h };\n",
+            ),
+            (
+                "g.d.ts",
+                "declare function g(): void;\ndeclare namespace g { interface O {} }\nexport = g;\n",
+            ),
+            ("h.ts", "import g = require(\"./k\");\nexport = g;\n"),
+            ("k.ts", "class K {}\nexport = K;\n"),
+        ],
+    );
+    assert_eq!(
+        items,
+        [
+            "geo",
+            "geo.g: function g(): void",
+            "geo.g: namespace geo.g",
+            "geo.g.O: interface O",
+            "geo.h: class h"
+        ]
+    );
+}
+
+/// A file that is not there may be later.
+#[test]
+fn missing_files_are_looked_for() {
+    let (_, files) = found(
+        "missing",
+        &[("src/index.ts", "geo")],
+        &[(
+            "src/index.ts",
+            "import css from \"./x.css\";\nexport * from \"../y\";\nexport { z } from \"z\";\n",
+        )],
+    );
+    assert!(files.contains(&"y.ts".to_owned()), "{files:?}");
+    assert!(files.contains(&"y/index.d.ts".to_owned()), "{files:?}");
+    assert!(
+        !files.iter().any(|f| f.contains('z') || f.contains("css")),
+        "{files:?}"
     );
 }

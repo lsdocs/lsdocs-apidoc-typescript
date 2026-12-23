@@ -254,6 +254,21 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
     if run.cancelled() {
         return Err("cancelled".into());
     }
+    // Where the files would be that are exported from, but are not there:
+    // they are read once they are.
+    let missing = modules
+        .iter()
+        .flat_map(|m| &m.imports)
+        .filter(|i| i.exported && i.from == [i.written.clone()])
+        .filter_map(|i| Some((&i.location.as_ref()?.file, &i.written)));
+    for (file, specifier) in missing {
+        for path in imports::candidates(&root.join(file), specifier) {
+            let shown = relative(&base, &file_key(&path));
+            if !found.files.contains(&shown) {
+                found.files.push(shown);
+            }
+        }
+    }
     found.items = modules
         .into_iter()
         .filter(|m| m.documented)
@@ -412,6 +427,8 @@ fn module_file(
     );
     Some(Module {
         item,
+        all: None,
+        whole: imports::whole(body),
         documented,
         imports,
     })
@@ -803,8 +820,7 @@ impl Cx<'_> {
         });
         // `export { local as exported }`: local names and what they are
         // exported as.
-        let exported_names: BTreeMap<String, String> =
-            imports::exported_names(body).into_iter().collect();
+        let exported_names = imports::exported_names(body);
         let mut items: Vec<Item> = Vec::new();
         for statement in body {
             let (declared, exported) = match statement {
@@ -832,11 +848,15 @@ impl Cx<'_> {
                 },
             };
             for mut item in declared {
-                if let Some(name) = exported_names.get(item.name()) {
-                    // Documented under the name it is exported as.
-                    rename(&mut item, name);
-                } else if !exported && has_exports {
-                    item.visibility = Visibility::Private;
+                match exported_names.get(item.name()) {
+                    Some(how) if exported || how.apart => {
+                        // Documented under the name it is exported as.
+                        if how.name != item.name() {
+                            rename(&mut item, &how.name);
+                        }
+                    }
+                    _ if !exported && has_exports => item.visibility = Visibility::Private,
+                    _ => {}
                 }
                 declare(&mut items, item);
             }
@@ -1543,7 +1563,7 @@ fn key_name(key: &PropertyKey<'_>, cx: &Cx<'_>) -> Option<String> {
     }
 }
 
-fn binding_name<'a>(pattern: &'a BindingPattern<'a>) -> Option<&'a str> {
+pub(crate) fn binding_name<'a>(pattern: &'a BindingPattern<'a>) -> Option<&'a str> {
     pattern.get_identifier_name().map(|n| n.as_str())
 }
 

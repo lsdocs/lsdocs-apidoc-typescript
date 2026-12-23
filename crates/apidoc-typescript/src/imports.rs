@@ -1,48 +1,101 @@
 //! What a module imports, and which of it it exports.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::reexports::{Import, Reexports};
 use oxc_ast::ast::{
-    ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, Statement, StringLiteral,
-    TSModuleReference,
+    Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, Statement,
+    StringLiteral, TSModuleReference,
 };
 use oxc_span::Span;
 
-use crate::extract::{Cx, export_name, namespace_signature, normalise};
+use crate::extract::{Cx, binding_name, export_name, namespace_signature, normalise};
 
-/// The names `body`, a module's, exports what it declares by: the local
-/// name, and the first name it is exported as.
-pub(crate) fn exported_names(body: &[Statement<'_>]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut add = |local: String, exported: String| {
-        if !out.iter().any(|(l, _)| *l == local) {
-            out.push((local, exported));
+/// How a module exports something it declares.
+pub(crate) struct Exported {
+    /// The name it is documented as: its own if it is exported by it, else
+    /// the first, but rather another than `default`.
+    pub name: String,
+    /// Whether an `export` apart from its declaration names it. Else only
+    /// the declaration with `export` is exported, not others of its name.
+    pub apart: bool,
+}
+
+/// What `body`, a module's, exports of what it declares, by local name.
+pub(crate) fn exported_names(body: &[Statement<'_>]) -> BTreeMap<String, Exported> {
+    let mut out: BTreeMap<String, Exported> = BTreeMap::new();
+    let mut add = |local: String, name: String, apart: bool| match out.get_mut(&local) {
+        Some(known) => {
+            known.apart |= apart;
+            if name == local || (known.name == "default" && known.name != local) {
+                known.name = name;
+            }
+        }
+        None => {
+            out.insert(local, Exported { name, apart });
         }
     };
     for statement in body {
         match statement {
+            Statement::ExportDeclaration(e) => {
+                for name in declared_names(&e.declaration) {
+                    add(name.clone(), name, false);
+                }
+            }
             Statement::ExportNamedDeclaration(e) => {
                 for spec in &e.specifiers {
-                    add(export_name(&spec.local), export_name(&spec.exported));
+                    add(export_name(&spec.local), export_name(&spec.exported), true);
                 }
             }
             Statement::ExportDefaultDeclaration(e) => {
                 if let ExportDefaultDeclarationKind::Identifier(i) = &e.declaration {
-                    add(i.name.to_string(), "default".to_owned());
+                    add(i.name.to_string(), "default".to_owned(), true);
                 }
             }
             // `export = x` is `x` to its importers.
             Statement::TSExportAssignment(e) => {
                 if let Expression::Identifier(i) = &e.expression {
-                    add(i.name.to_string(), i.name.to_string());
+                    add(i.name.to_string(), i.name.to_string(), true);
                 }
             }
             _ => {}
         }
     }
     out
+}
+
+/// The names `declaration` declares.
+fn declared_names(declaration: &Declaration<'_>) -> Vec<String> {
+    let name = match declaration {
+        Declaration::VariableDeclaration(v) => {
+            return v
+                .declarations
+                .iter()
+                .filter_map(|d| binding_name(&d.id).map(str::to_owned))
+                .collect();
+        }
+        Declaration::FunctionDeclaration(f) => f.id.as_ref().map(|id| &id.name),
+        Declaration::ClassDeclaration(c) => c.id.as_ref().map(|id| &id.name),
+        Declaration::TSInterfaceDeclaration(i) => Some(&i.id.name),
+        Declaration::TSTypeAliasDeclaration(t) => Some(&t.id.name),
+        Declaration::TSEnumDeclaration(e) => Some(&e.id.name),
+        Declaration::TSNamespaceDeclaration(n) => Some(&n.id.name),
+        _ => None,
+    };
+    name.map(ToString::to_string).into_iter().collect()
+}
+
+/// The item `export =` says the module `body` is.
+pub(crate) fn whole(body: &[Statement<'_>]) -> Option<String> {
+    body.iter().find_map(|statement| match statement {
+        Statement::TSExportAssignment(e) => match &e.expression {
+            Expression::Identifier(i) => Some(i.name.to_string()),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// What `body`, of the module `module`, takes from other modules. `resolve`
@@ -110,7 +163,7 @@ pub(crate) fn read(
         let (import, item) = match out.iter().find(|i| i.name.as_ref() == Some(&local)) {
             Some(import) => (import.clone(), import.item.clone()),
             None => {
-                let (_, own) = first.iter().find(|(l, _)| *l == local)?;
+                let own = &first.get(&local)?.name;
                 if *own == name || !declares(own) {
                     return None;
                 }
@@ -178,14 +231,25 @@ fn default_of(module: &str, name: &str) -> Import {
 /// The source file `specifier` (`./shapes.js`) names, written in `file`;
 /// `None` for a package.
 pub(crate) fn file_of(file: &Path, specifier: &str) -> Option<PathBuf> {
+    candidates(file, specifier)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// The files `specifier`, written in `file`, may name, the first of which
+/// there is being the one; none for a package.
+pub(crate) fn candidates(file: &Path, specifier: &str) -> Vec<PathBuf> {
     if !(specifier == "."
         || specifier == ".."
         || specifier.starts_with("./")
         || specifier.starts_with("../"))
     {
-        return None;
+        return Vec::new();
     }
-    let dir = file.parent()?.to_string_lossy().replace('\\', "/");
+    let Some(dir) = file.parent() else {
+        return Vec::new();
+    };
+    let dir = dir.to_string_lossy().replace('\\', "/");
     let absolute = dir.starts_with('/');
     let mut path = normalise(&format!("{dir}/{specifier}"));
     if absolute {
@@ -217,7 +281,7 @@ pub(crate) fn file_of(file: &Path, specifier: &str) -> Option<PathBuf> {
         .chain(by_stem(path.clone()))
         .chain(by_stem(format!("{path}/index")))
         .map(PathBuf::from)
-        .find(|p| p.is_file())
+        .collect()
 }
 
 /// The extensions a specifier without one stands for, in TypeScript's order.
