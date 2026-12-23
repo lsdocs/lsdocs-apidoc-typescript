@@ -998,6 +998,17 @@ fn only_the_whole_tag_makes_private() {
         ("A. @internal", Visibility::Private),
         ("A.\n@private {number}", Visibility::Private),
         ("A.\n@privateRemarks Slow.\n@private", Visibility::Private),
+        // One in code is mentioned, as is one in a word or a tag's braces.
+        ("Reads `@internal` tags.", Visibility::Public),
+        ("Reads ``a ` @internal`` tags.", Visibility::Public),
+        ("A.\n```ts\n// @internal\n```", Visibility::Public),
+        ("A.\n- ~~~\n  @internal\n  ~~~", Visibility::Public),
+        ("Mail me@private.org, {@internal x}.", Visibility::Public),
+        ("Re-exports from @internal/utils.", Visibility::Public),
+        ("A `b` @internal", Visibility::Private),
+        ("\u{5185}\u{90e8}@internal", Visibility::Private),
+        ("A ` b @internal", Visibility::Private),
+        ("A.\n```\n@x\n```\n@internal", Visibility::Private),
     ] {
         let source = format!("/** {docs} */\nexport const X = 1;\n");
         let dir = site("private", &[("m.ts", &source)]);
