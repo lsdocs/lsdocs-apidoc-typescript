@@ -34,6 +34,22 @@ The setting `groups` gives items without a tag their groups, by pattern:
 groups = { helpers = ["shapes.to*"] }
 ```
 
+## Documentation from elsewhere
+
+`{@inheritDoc Name}` in a doc comment puts in the documentation of another
+item, and `{@inheritDoc}` (or a line `@inheritDoc`) that of what the item
+extends, implements or overrides:
+
+```ts
+export class Circle extends Shape {
+  /** {@inheritDoc} */
+  area(): number;
+}
+```
+
+It takes the text, `@remarks`, the parameters and the return value. What
+the comment says itself of a parameter or the return value stands.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-typescript` executable is

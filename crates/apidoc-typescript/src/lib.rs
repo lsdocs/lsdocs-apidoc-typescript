@@ -47,6 +47,9 @@
 //!   reads. An `@example` without a code fence is code. `{@link Name}`
 //!   becomes a reference (a link, for a URL). A file's first comment
 //!   documents the module if it has `@packageDocumentation` or `@module`.
+//!   `{@inheritDoc Name}` puts in the documentation of another item, and
+//!   `{@inheritDoc}` that of the class, interface or member an item
+//!   extends, implements or overrides.
 //! - **Groups:** `@group name` (or `@ingroup a b`) on a line of its own in a
 //!   doc comment puts the item in a group, which `ts:auto-group` places.
 //! - **The `ts` domain:** each construct has a describe directive
