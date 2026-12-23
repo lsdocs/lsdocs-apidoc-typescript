@@ -41,6 +41,8 @@
 //!   `@param`, `@returns`, `@throws`, `@example`, `@deprecated` and the
 //!   like; `{@link Name}` becomes a reference (a link, for a URL). A file's first comment
 //!   documents the module if it has `@packageDocumentation` or `@module`.
+//! - **Groups:** `@group name` (or `@ingroup a b`) in a doc comment puts the
+//!   item in a group, which `ts:auto-group` places.
 //! - **The `ts` domain:** each construct has a describe directive
 //!   (`ts:<construct>`) and an auto directive (`ts:auto-<construct>`, the
 //!   generated documentation of the item it names): `module` and
@@ -59,7 +61,7 @@
 //!   `ts`, then `js`, so Sphinx JavaScript inventories stay reachable.
 //!
 //! Settings: `paths` and those of the framework (`private`, `doc_format`,
-//! `doc_style`, `primary`).
+//! `doc_style`, `primary`, `groups`).
 
 mod extract;
 #[cfg(test)]

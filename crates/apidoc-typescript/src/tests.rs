@@ -559,7 +559,16 @@ fn declares_the_ts_vocabulary() {
     let mut expected: Vec<String> = constructs
         .iter()
         .flat_map(|c| [(*c).to_owned(), format!("auto-{c}")])
-        .chain(["current-module", "currentmodule", "data", "attribute"].map(str::to_owned))
+        .chain(
+            [
+                "auto-group",
+                "current-module",
+                "currentmodule",
+                "data",
+                "attribute",
+            ]
+            .map(str::to_owned),
+        )
         .flat_map(|d| [format!("ts:{d}"), format!("js:{d}")])
         .collect();
     expected.sort();
@@ -593,9 +602,27 @@ fn declares_the_ts_vocabulary() {
 
 /// Runs the plugin over the Markdown `pages`.
 async fn build(pages: &[(&str, &str)]) -> lsdocs_plugin_sdk::testing::TestRun {
+    build_in(None, json!({"paths": []}), pages).await
+}
+
+/// Runs the plugin with `settings` in the project `root` over the MyST
+/// `pages`.
+async fn build_in(
+    root: Option<&std::path::Path>,
+    settings: serde_json::Value,
+    pages: &[(&str, &str)],
+) -> lsdocs_plugin_sdk::testing::TestRun {
     let plugin = plugin();
-    let init =
-        lsdocs_plugin_sdk::Setup::with_settings(InitializeParams::default(), json!({"paths": []}));
+    let init = lsdocs_plugin_sdk::Setup::with_settings(
+        InitializeParams {
+            project: ProjectInfo {
+                root: root.map(|r| r.to_string_lossy().into_owned()),
+                ..ProjectInfo::default()
+            },
+            ..InitializeParams::default()
+        },
+        settings,
+    );
     let syntax = declared_syntax(&plugin, &init);
     let documents = pages
         .iter()
@@ -688,4 +715,31 @@ fn docs_map_points_at_the_source() {
     assert_eq!(spans("m.ONE"), 1);
     // `See `, the link, `.`.
     assert_eq!(spans("m.TWO"), 3);
+}
+
+#[tokio::test]
+async fn group_tag_is_read_and_removed() {
+    let source = "/**\n * Scales it.\n * @group Unit helpers\n * @param x - The x.\n */\nexport function scale(x: number): number { return x }\n\n/** Another. */\nexport function other(): void {}\n";
+    let root = site("group-tag", &[("src/m.ts", source)]);
+    let out = build_in(
+        Some(&root),
+        json!({"paths": ["src/m.ts"], "groups": {"rest": ["m.oth*"]}}),
+        &[("a.md", "```{ts:auto-group} Unit helpers\n```\n")],
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        out.project_diagnostics.is_empty(),
+        "{:?}",
+        out.project_diagnostics
+    );
+    let (doc, diagnostics) = &out.documents[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let text = plain_text(&doc.children);
+    assert!(
+        text.contains("Scales it.") && text.contains("The x."),
+        "{text}"
+    );
+    assert!(!text.contains("group") && !text.contains("Unit"), "{text}");
+    assert!(!text.contains("Another."), "{text}");
 }
