@@ -338,6 +338,66 @@ pub(crate) struct Doc {
     pub nodes: Vec<RecordedNode>,
 }
 
+/// What starts the lines of a block comment after its first.
+#[derive(Debug, Clone, Copy)]
+enum Margin {
+    /// A `*` marker, first at this column.
+    Star(usize),
+    /// This much indentation: the lines have no marker, and a `*` is text.
+    Indent(usize),
+}
+
+impl Margin {
+    /// The margin of `lines`, without the `*/`. The first with text tells
+    /// whether they have markers (`** bold **` is text, a rule of stars
+    /// tells nothing).
+    fn of<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Self {
+        let first = lines
+            .clone()
+            .map(|l| (indent(l), l.trim()))
+            .find(|(_, l)| l.len() < 2 && !l.is_empty() || l.contains(|c| c != '*'));
+        match first {
+            Some((at, l)) if l.starts_with('*') && !l.starts_with("**") => Self::Star(at),
+            _ => Self::Indent(
+                lines
+                    .filter(|l| !l.trim().is_empty())
+                    .map(indent)
+                    .min()
+                    .unwrap_or(0),
+            ),
+        }
+    }
+}
+
+/// `line` without the `*/` that closes a comment, more stars before it
+/// (`**/`) included.
+fn unclosed(line: &str) -> &str {
+    let Some(text) = line.strip_suffix("*/") else {
+        return line;
+    };
+    let rest = text.trim_end_matches('*');
+    if rest.is_empty() || rest.ends_with(char::is_whitespace) {
+        rest.trim_end()
+    } else {
+        text.trim_end()
+    }
+}
+
+/// How many bytes of spaces and tabs `line` starts with.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// Whether a doc comment has a tag that makes its item private.
+fn is_private(docs: &str) -> bool {
+    docs.split('@').skip(1).any(|rest| {
+        let name = rest
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .next();
+        matches!(name, Some("internal" | "private" | "hidden" | "ignore"))
+    })
+}
+
 /// The doc comment at `start..end` of `source`, cleaned: the lines
 /// `dropped` says so are left out, `{@link X}`, `{@link X | text}`,
 /// `{@link X text}` (and `@linkcode`, `@linkplain`) become placeholders
@@ -355,20 +415,25 @@ pub(crate) fn doc_of(
     let mut raw = String::new();
     let mut starts: Vec<(usize, usize)> = Vec::new();
     let mut at = start;
+    let text = |line: &'_ str| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        unclosed(line).len()
+    };
+    let margin = Margin::of(comment.split('\n').skip(1).map(|l| &l[..text(l)]));
     for line in comment.split('\n') {
-        let mut text = line.strip_suffix('\r').unwrap_or(line);
-        text = text.strip_suffix("*/").unwrap_or(text);
-        let mut skip = 0;
-        if at == start {
-            skip = 3; // `/**`
-        }
-        let rest = &text[skip.min(text.len())..];
-        let trimmed = rest.trim_start();
-        skip += rest.len() - trimmed.len();
-        if let Some(after) = trimmed.strip_prefix('*') {
-            skip += 1 + usize::from(after.starts_with(' '));
-        }
-        let content = text.get(skip..).unwrap_or_default();
+        let text = &line[..text(line)];
+        let indent = indent(text);
+        let skip = if at == start {
+            let rest = text.get(3..).unwrap_or_default(); // After `/**`.
+            text.len() - rest.trim_start().len()
+        } else {
+            match (margin, text[indent..].strip_prefix('*')) {
+                (Margin::Star(_), Some(after)) => indent + 1 + usize::from(after.starts_with(' ')),
+                (Margin::Star(column), None) => indent.min(column + 2),
+                (Margin::Indent(margin), _) => indent.min(margin),
+            }
+        };
+        let content = &text[skip..];
         if !dropped(content) {
             if !starts.is_empty() {
                 raw.push('\n');
@@ -553,9 +618,7 @@ impl Cx<'_> {
             item.docs_nodes = doc.nodes;
         }
         if let Some(docs) = &item.docs
-            && ["@internal", "@private", "@hidden", "@ignore"]
-                .iter()
-                .any(|t| docs.contains(t))
+            && is_private(docs)
         {
             item.visibility = Visibility::Private;
         }

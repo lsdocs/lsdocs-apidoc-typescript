@@ -945,3 +945,64 @@ export class Oops {}
         "{text}"
     );
 }
+
+#[test]
+fn indentation_is_kept_without_stars() {
+    for (comment, expected) in [
+        // The first line's text is not the others' margin.
+        (
+            "/** Sums:\n    - one\n      - two\n\n    ```\n    if (a) {\n        b();\n    }\n    ``` */",
+            "Sums:\n- one\n  - two\n\n```\nif (a) {\n    b();\n}\n```",
+        ),
+        // Its stars are the text's.
+        (
+            "/**\n  Sums:\n  * one\n    * two\n  **Bold**\n*/",
+            "Sums:\n* one\n  * two\n**Bold**",
+        ),
+        ("/**\n  **Bold**\n  * one\n*/", "**Bold**\n* one"),
+        // With stars, a line that lacks one is placed by its column.
+        (
+            "/**\n * Sums:\n   ```\n     x\n   ```\n */",
+            "Sums:\n```\n  x\n```",
+        ),
+        ("/** One.\n * Two.\n *   - a\n */", "One.\nTwo.\n  - a"),
+        ("/**\r\n  One.\r\n    two\r\n*/", "One.\n  two"),
+        // More stars may close it.
+        ("/**\n    One.\n\n    Two.\n**/", "One.\n\nTwo."),
+        ("/**\n * One.\n **/", "One."),
+        ("/** One. **/", "One."),
+        ("/** One **two***/", "One **two**"),
+    ] {
+        let source = format!("{comment}\nexport const X = 1;\n");
+        let dir = site("indent", &[("m.ts", &source)]);
+        let found = extract(&[Entry::Path("m.ts".into())], &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let item = find(&found.items, "m.X");
+        let docs = item.docs.as_deref().unwrap();
+        assert_eq!(docs, expected);
+        for span in &item.docs_map {
+            assert_eq!(
+                &docs[span.text[0] as usize..span.text[1] as usize],
+                &source[span.source[0] as usize..span.source[1] as usize]
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_whole_tag_makes_private() {
+    for (docs, visibility) in [
+        ("A.\n@privateRemarks Slow.", Visibility::Public),
+        ("A.\n@internals", Visibility::Public),
+        ("A.\n@private", Visibility::Private),
+        ("A. @internal", Visibility::Private),
+        ("A.\n@private {number}", Visibility::Private),
+        ("A.\n@privateRemarks Slow.\n@private", Visibility::Private),
+    ] {
+        let source = format!("/** {docs} */\nexport const X = 1;\n");
+        let dir = site("private", &[("m.ts", &source)]);
+        let found = extract(&[Entry::Path("m.ts".into())], &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(find(&found.items, "m.X").visibility, visibility, "{docs}");
+    }
+}
