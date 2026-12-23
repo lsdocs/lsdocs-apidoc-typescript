@@ -1137,3 +1137,40 @@ fn only_the_whole_tag_makes_private() {
         assert_eq!(find(&found.items, "m.X").visibility, visibility, "{docs}");
     }
 }
+
+/// `{@inheritDoc}` shows the documentation of another item, or of the
+/// member an item overrides.
+#[tokio::test]
+async fn inherited_docs_reach_a_page() {
+    let source = "export class Base {
+  /**
+   * Runs it.
+   * @param n - How often.
+   */
+  run(n: number): void {}
+}
+export class Sub extends Base {
+  /** {@inheritDoc} */
+  run(n: number): void {}
+  /** {@inheritDoc Base.run} */
+  go(n: number): void {}
+  /** {@inheritDoc Nope} */
+  no(): void {}
+}
+";
+    let dir = site("inherit", &[("m.ts", source)]);
+    let page = |name| format!("```{{ts:auto-method}} m.Sub.{name}\n```\n");
+    let (run, go, no) = (page("run"), page("go"), page("no"));
+    let pages = [("run.md", &*run), ("go.md", &*go), ("no.md", &*no)];
+    let out = build_in(Some(&dir), json!({"paths": ["m.ts"]}), &pages).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    for (doc, diagnostics) in &out.documents[..2] {
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let text = plain_text(&doc.children);
+        assert!(text.contains("Runs it."), "{text}");
+        assert!(text.contains("How often."), "{text}");
+        assert!(!text.contains("inheritDoc"), "{text}");
+    }
+    let said = format!("{:?}", out.project_diagnostics);
+    assert!(said.contains("Nope"), "{said}");
+}
