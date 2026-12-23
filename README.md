@@ -12,6 +12,28 @@ name for it). Its MSRV is 1.97 (oxc's crates).
 The plugin's settings and output are described in the lsdocs
 documentation (https://lsdocs.github.io, "apidoc-typescript").
 
+## Groups
+
+A line of its own in a doc comment tags the item with a group (`@ingroup a b`
+with several):
+
+```ts
+/**
+ * Converts to pixels.
+ * @group helpers
+ */
+export function toPx(mm: number): number;
+```
+
+`ts:auto-group` places the items of a group on a page. In a module's own
+doc comment it places those among the module's members, so the comment can
+lay them out under its headings; members it places are not listed again.
+The setting `groups` gives items without a tag their groups, by pattern:
+
+```toml
+groups = { helpers = ["shapes.to*"] }
+```
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-typescript` executable is
