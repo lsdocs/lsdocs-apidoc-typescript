@@ -40,9 +40,12 @@
 //!   `private` and `#private` members are private, `protected` ones
 //!   protected; items whose doc comments are tagged `@internal`,
 //!   `@private`, `@hidden` or `@ignore` are private too.
-//! - **Doc comments** (`/** ... */`) are TSDoc / JSDoc: Markdown, with
-//!   `@param`, `@returns`, `@throws`, `@example`, `@deprecated` and the
-//!   like; `{@link Name}` becomes a reference (a link, for a URL). A file's first comment
+//! - **Doc comments** (`/** ... */`) are JSDoc's and TSDoc's
+//!   (`doc_style = "jsdoc"`): Markdown, with `@param`, `@returns`,
+//!   `@throws`, `@example`, `@deprecated` and the like as sections, and
+//!   the inline tags `{@code x}` and `{@literal x}`, which parser-myst
+//!   reads. An `@example` without a code fence is code. `{@link Name}`
+//!   becomes a reference (a link, for a URL). A file's first comment
 //!   documents the module if it has `@packageDocumentation` or `@module`.
 //! - **Groups:** `@group name` (or `@ingroup a b`) on a line of its own in a
 //!   doc comment puts the item in a group, which `ts:auto-group` places.
@@ -111,7 +114,7 @@ impl Language for TypeScript {
     }
 
     fn doc_style(&self) -> DocStyle {
-        DocStyle::Tags
+        DocStyle::Jsdoc
     }
 
     fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {

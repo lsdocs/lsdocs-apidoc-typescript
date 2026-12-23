@@ -895,3 +895,53 @@ async fn group_tag_is_read_and_removed() {
     assert!(by_pattern.contains("Another."), "{text}");
     assert!(!by_pattern.contains("Scales it."), "{text}");
 }
+
+/// Doc comments are JSDoc's by default, from the source to the page.
+#[tokio::test]
+async fn jsdoc_comments_reach_a_page() {
+    assert_eq!(TypeScript.doc_style(), lsdocs_apidoc::DocStyle::Jsdoc);
+    let source = "/**
+ * Uses {@code a<b>}.
+ *
+ * @param {string} [name=me] - Who.
+ *
+ * More of who.
+ * @throws {@link Oops} Never.
+ * @defaultValue 3
+ * @beta
+ * @example
+ * f('x');
+ */
+export function f(name?: string): void {}
+export class Oops {}
+";
+    let dir = site("jsdoc", &[("m.ts", source)]);
+    let page = "```{ts:auto-function} m.f\n```\n\n```{ts:auto-class} m.Oops\n```\n";
+    let out = build_in(Some(&dir), json!({"paths": ["m.ts"]}), &[("a.md", page)]).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let (doc, diagnostics) = &out.documents[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let has = |found: &dyn Fn(&Node) -> bool| doc.descendants().any(found);
+    assert!(has(
+        &|n| matches!(n, Node::InlineCode(c) if c.value == "a<b>")
+    ));
+    assert!(has(
+        &|n| matches!(n, Node::CodeBlock(c) if c.value == "f('x');" && c.language.as_deref() == Some("typescript"))
+    ));
+    assert!(has(
+        &|n| matches!(n, Node::Link(l) if l.url == "#ts.m.Oops")
+    ));
+    let text = plain_text(&doc.children);
+    for expected in [
+        "name (string, optional, default: me)",
+        "Who.",
+        "More of who.",
+        "Default: 3",
+    ] {
+        assert!(text.contains(expected), "no {expected:?} in {text}");
+    }
+    assert!(
+        !text.contains("beta") && !text.contains('\u{E000}'),
+        "{text}"
+    );
+}
