@@ -23,6 +23,7 @@ use oxc_ast::ast::{
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
+use crate::aliases::Specifiers;
 use crate::imports;
 
 /// Values longer than this are cut (`...`).
@@ -228,9 +229,10 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         }
     }
     let known = RefCell::new(known);
+    let specifiers = Specifiers::default();
     // The path of the module `specifier` names in `file`: that of a file no
     // entry holds is the file's.
-    let resolve = |file: &Path, specifier: &str| match imports::file_of(file, specifier) {
+    let resolve = |file: &Path, specifier: &str| match specifiers.file_of(file, specifier) {
         Some(found) => {
             let key = file_key(&found);
             if let Some(module) = modules_of.get(&key) {
@@ -289,13 +291,34 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         .map(|dir| file_key(&root.join(dir)))
         .collect();
     let mut seen: BTreeSet<String> = found.files.iter().cloned().collect();
+    let mut broken = BTreeSet::new();
     let exports = modules
         .iter()
         .flat_map(|m| &m.imports)
-        .filter(|i| i.exported)
+        // Without a specifier, it is something of the module itself.
+        .filter(|i| i.exported && !i.written.is_empty())
         .filter_map(|i| Some((&i.location.as_ref()?.file, &i.written)));
     for (file, specifier) in exports {
-        let candidates = imports::candidates(&root.join(file), specifier);
+        let file = root.join(file);
+        if let Some(configs) = specifiers.configs(&file, specifier) {
+            for path in &configs.files {
+                let shown = relative(&base, &file_key(path));
+                if seen.insert(shown.clone()) {
+                    found.files.push(shown);
+                }
+            }
+            for (path, problem) in &configs.problems {
+                let shown = relative(&base, &file_key(path));
+                if broken.insert(shown.clone()) {
+                    found.diagnostics.push(self::problem(
+                        &shown,
+                        None,
+                        format!("cannot read {shown}: {problem}"),
+                    ));
+                }
+            }
+        }
+        let candidates = specifiers.candidates(&file, specifier);
         let there = candidates.iter().position(|p| p.is_file());
         for path in &candidates[..there.unwrap_or(candidates.len())] {
             if there.is_none() {
@@ -327,8 +350,7 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
 
 /// The path of a file, to tell files apart by.
 fn file_key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    format!("{}{}", root_of(&text), normalise(&text))
+    imports::absolute(path)
 }
 
 /// What [`normalise`] takes off the start of an absolute `path`: on

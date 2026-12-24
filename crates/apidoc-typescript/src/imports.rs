@@ -228,30 +228,24 @@ fn default_of(module: &str, name: &str) -> Import {
     }
 }
 
-/// The source file `specifier` (`./shapes.js`) names, written in `file`;
-/// `None` for a package.
-pub(crate) fn file_of(file: &Path, specifier: &str) -> Option<PathBuf> {
-    candidates(file, specifier)
-        .into_iter()
-        .find(|p| p.is_file())
-}
-
-/// The files `specifier`, written in `file`, may name, the first of which
-/// there is being the one; none for a package.
-pub(crate) fn candidates(file: &Path, specifier: &str) -> Vec<PathBuf> {
-    if !(specifier == "."
+/// Whether `specifier` is a path from the file it is written in.
+pub(crate) fn is_relative(specifier: &str) -> bool {
+    specifier == "."
         || specifier == ".."
         || specifier.starts_with("./")
-        || specifier.starts_with("../"))
-    {
-        return Vec::new();
-    }
-    let Some(dir) = file.parent() else {
-        return Vec::new();
-    };
-    let dir = dir.to_string_lossy().replace('\\', "/");
-    let normal = normalise(&format!("{dir}/{specifier}"));
-    let path = format!("{}{normal}", root_of(&dir));
+        || specifier.starts_with("../")
+}
+
+/// `path` with `/` separators and without `.` and `..` segments.
+pub(crate) fn absolute(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("{}{}", root_of(&path), normalise(&path))
+}
+
+/// The source files `path`, as a specifier has it, may be, the first of
+/// which there is being the one.
+pub(crate) fn sources(path: &Path) -> Vec<PathBuf> {
+    let path = absolute(path);
     // `./shapes.js` is `shapes.ts` before it is compiled, and `./shapes.ts`
     // is `shapes.d.ts` where only that is left.
     let sources: &[(&str, &[&str])] = &[

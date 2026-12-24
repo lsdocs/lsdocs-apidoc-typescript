@@ -125,13 +125,16 @@ version. It needs nothing besides itself at run time.
 
 - A directory in `paths` must not hold the output directory (as `"."` does):
   the scripts of the site would be documented too.
-- Re-exports are followed through relative specifiers (`./shapes`), not
-  through packages, `paths` of a `tsconfig.json`, or `imports` of a
-  `package.json`.
+- Re-exports are followed through relative specifiers (`./shapes`), `paths`
+  and `baseUrl` of a `tsconfig.json`, and `imports` of a `package.json`, not
+  through packages. One of the same repository is followed if `paths` names
+  its source files, not its directory.
+- Of a `tsconfig.json`, `include`, `rootDirs` and `outDir` are not read, nor
+  is one it extends from a package. An entry of `imports` that leads to
+  compiled files (`./dist/shapes.js`) finds those, not their source.
 - JSDoc type annotations in plain JavaScript (`@param {T}`) are kept as
   documented text, not as signatures.
 
 ## TODO
 
-- [ ] Re-exports through `paths` of a `tsconfig.json`.
 - [ ] JSDoc types as signatures in plain JavaScript.

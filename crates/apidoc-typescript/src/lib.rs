@@ -45,7 +45,10 @@
 //!   `@private`, `@hidden` or `@ignore` are private too.
 //! - **Re-exports** (`export { x } from "./x"`, `export * from`,
 //!   `export * as ns from`, `import` and then `export`): the entry file of
-//!   a package is enough, as the files it exports from are read too. What
+//!   a package is enough, as the files it exports from are read too. A
+//!   specifier is a relative one, or an alias: of `paths` or `baseUrl` in
+//!   the nearest `tsconfig.json` (or `jsconfig.json`), those it extends or
+//!   refers to, or of `imports` in the nearest `package.json`. What
 //!   they define has the name it is exported as (`my-package.Square`).
 //!   What a module exports by several names is documented by its own if
 //!   that is one of them; what it only exports as its default is `default`.
@@ -84,6 +87,7 @@
 //! Settings: `paths` and those of the framework (`private`, `doc_format`,
 //! `doc_style`, `primary`, `groups`, `auto_directive_defaults`).
 
+mod aliases;
 mod extract;
 mod imports;
 #[cfg(test)]

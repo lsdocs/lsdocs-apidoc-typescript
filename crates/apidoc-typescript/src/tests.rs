@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod aliases;
 mod reexports;
 
 use std::path::PathBuf;
@@ -1346,7 +1347,7 @@ fn looks_for_better_sources() {
 #[test]
 fn file_on_a_share() {
     let file = std::path::Path::new(r"\\server\share\src\a.ts");
-    let found = super::imports::candidates(file, "./b");
+    let found = super::aliases::Specifiers::default().candidates(file, "./b");
     assert_eq!(found[0].to_str(), Some("//server/share/src/b.ts"));
 }
 
