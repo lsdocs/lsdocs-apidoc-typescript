@@ -24,7 +24,7 @@ fn list(item: &Item, out: &mut Vec<String>) {
 }
 
 /// The public items of the modules `entries` (path and name) document, and
-/// the files read.
+/// the source files read.
 fn found(
     label: &str,
     entries: &[(&str, &str)],
@@ -46,6 +46,7 @@ fn found(
         list(item, &mut out);
     }
     let mut files = found.files;
+    files.retain(|f| !f.ends_with(".json"));
     files.sort();
     (out, files)
 }
