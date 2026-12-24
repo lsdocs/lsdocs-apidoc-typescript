@@ -79,7 +79,7 @@
 //!   `ts`, then `js`, so Sphinx JavaScript inventories stay reachable.
 //!
 //! Settings: `paths` and those of the framework (`private`, `doc_format`,
-//! `doc_style`, `primary`, `groups`).
+//! `doc_style`, `primary`, `groups`, `auto_directive_defaults`).
 
 mod extract;
 mod imports;
