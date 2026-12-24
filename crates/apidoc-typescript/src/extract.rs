@@ -904,6 +904,7 @@ impl Cx<'_> {
                     None => continue,
                 },
             };
+            let implemented = has_body(statement);
             for mut item in declared {
                 match exported_names.get(item.name()) {
                     Some(how) if exported || how.apart => {
@@ -915,7 +916,10 @@ impl Cx<'_> {
                     _ if !exported && has_exports => item.visibility = Visibility::Private,
                     _ => {}
                 }
-                declare(&mut items, item);
+                match overloaded(&mut items, &item) {
+                    Some(existing) if implemented => implement(existing, item),
+                    _ => declare(&mut items, item),
+                }
             }
         }
         items
@@ -1097,7 +1101,7 @@ impl Cx<'_> {
         ));
         for member in &i.body.body {
             if let Some(m) = self.signature_member(member, &item.path) {
-                item.members.push(m);
+                add_member(&mut item.members, m);
             }
         }
         vec![item]
@@ -1143,7 +1147,7 @@ impl Cx<'_> {
                 let mut item = self.item(ItemKind::Method, scope, "(call)", c.span, c.span.start);
                 item.signature = Some(Signature {
                     text: Some(self.flat(c.span).trim_end_matches([';', ',']).to_owned()),
-                    ..Signature::default()
+                    ..self.signature("", "", &c.type_parameters, &c.params, &c.return_type)
                 });
                 Some(item)
             }
@@ -1151,7 +1155,7 @@ impl Cx<'_> {
                 let mut item = self.item(ItemKind::Constructor, scope, "new", c.span, c.span.start);
                 item.signature = Some(Signature {
                     text: Some(self.flat(c.span).trim_end_matches([';', ',']).to_owned()),
-                    ..Signature::default()
+                    ..self.signature("", "", &c.type_parameters, &c.params, &c.return_type)
                 });
                 Some(item)
             }
@@ -1332,7 +1336,10 @@ impl Cx<'_> {
                             continue;
                         }
                     }
-                    item.members.push(member);
+                    match overloaded(&mut item.members, &member) {
+                        Some(existing) if f.body.is_some() => implement(existing, member),
+                        _ => add_member(&mut item.members, member),
+                    }
                 }
                 ClassElement::PropertyDefinition(p) => {
                     let Some(member_name) = key_name(&p.key, self) else {
@@ -1413,11 +1420,14 @@ pub(crate) fn rename(item: &mut Item, name: &str) {
         name.to_owned(),
     );
     // After the keyword, which may be the name of a type too.
-    if let Some(text) = item.signature.as_mut().and_then(|s| s.text.as_mut())
-        && let Some(keyword) = text.find(' ')
-        && let Some(at) = word(&text[keyword..], &old).map(|at| keyword + at)
-    {
-        text.replace_range(at..at + old.len(), name);
+    let overloads = item.overloads.iter_mut().map(|o| &mut o.signature);
+    for signature in std::iter::once(&mut item.signature).chain(overloads) {
+        if let Some(text) = signature.as_mut().and_then(|s| s.text.as_mut())
+            && let Some(keyword) = text.find(' ')
+            && let Some(at) = word(&text[keyword..], &old).map(|at| keyword + at)
+        {
+            text.replace_range(at..at + old.len(), name);
+        }
     }
     if item.kind == ItemKind::Namespace {
         item.signature = Some(namespace_signature(item));
@@ -1452,10 +1462,14 @@ fn word(text: &str, word: &str) -> Option<usize> {
 /// Adds a declared item to its scope's. A name may be declared again: the
 /// overloads of a function are one item, and the declarations of an
 /// interface, a namespace or an enum are one with the members of all, as
-/// are a class and the interfaces of its name. The one shown is the first
-/// documented one among the most visible (or the class); the other doc
-/// comments are kept for their group tags.
+/// are a class and the interfaces of its name. Of those the one shown is
+/// the first documented one among the most visible (or the class); the
+/// other doc comments are kept for their group tags.
 fn declare(items: &mut Vec<Item>, mut item: Item) {
+    if let Some(existing) = overloaded(items, &item) {
+        existing.add_overload(item);
+        return;
+    }
     let is_type = |i: &Item| matches!(i.kind, ItemKind::Class | ItemKind::Interface);
     let Some(existing) = items
         .iter_mut()
@@ -1486,7 +1500,58 @@ fn declare(items: &mut Vec<Item>, mut item: Item) {
     if both && item.visibility == existing.visibility {
         take_docs(existing, &mut item);
     }
-    existing.add_overload_docs(item);
+    existing.add_merged_docs(item);
+}
+
+/// Adds a member of a class or an interface, overloads as one.
+fn add_member(members: &mut Vec<Item>, member: Item) {
+    match overloaded(members, &member) {
+        Some(existing) => existing.add_overload(member),
+        None => members.push(member),
+    }
+}
+
+/// The callable among `items` that `item` is an overload of.
+fn overloaded<'i>(items: &'i mut [Item], item: &Item) -> Option<&'i mut Item> {
+    // A class may have a static method of the name of another one.
+    let is_static = |i: &Item| {
+        let mut texts = i.declarations().filter_map(|o| o.signature.as_ref());
+        let text = texts.next().and_then(|s| s.text.as_deref());
+        text.is_some_and(|t| t.starts_with("static "))
+    };
+    if !item.kind.is_callable() {
+        return None;
+    }
+    items
+        .iter_mut()
+        .find(|i| i.path == item.path && i.kind == item.kind && is_static(i) == is_static(item))
+}
+
+/// Takes the comment of `implementation`, which is none of the overloads
+/// `item` has, if they have none.
+fn implement(item: &mut Item, mut implementation: Item) {
+    let documented = item.declarations().any(|o| o.docs.is_some());
+    if !documented && implementation.visibility == item.visibility {
+        take_docs(item, &mut implementation);
+    }
+    item.add_merged_docs(implementation);
+}
+
+/// Whether `statement` is a function with a body: after others of its
+/// name, their implementation.
+fn has_body(statement: &Statement<'_>) -> bool {
+    let of = |d: &Declaration<'_>| match d {
+        Declaration::FunctionDeclaration(f) => f.body.is_some(),
+        _ => false,
+    };
+    match statement {
+        Statement::ExportDeclaration(e) => of(&e.declaration),
+        Statement::ExportDefaultDeclaration(e) => matches!(
+            &e.declaration,
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) if f.body.is_some()
+        ),
+        other => other.as_declaration().is_some_and(of),
+    }
 }
 
 /// Gives `item` the doc comment of `other` if it has none.
@@ -1504,13 +1569,16 @@ fn merge(first: &mut Item, later: &mut Item) {
     for one in [&mut *first, &mut *later] {
         for member in &mut one.members {
             member.visibility = member.visibility.min_with(one.visibility);
+            for overload in &mut member.overloads {
+                overload.visibility = overload.visibility.min_with(one.visibility);
+            }
         }
     }
     let mut members = std::mem::take(&mut first.members);
     for mut member in std::mem::take(&mut later.members) {
         if first.kind != later.kind {
-            // Overloads are items of their own, and so are index
-            // signatures; a property of both is the class's.
+            // Index signatures are items of their own; a property of both
+            // is the class's.
             let same = members.iter_mut().find(|m| {
                 m.path == member.path && !m.kind.is_callable() && !member.kind.is_callable()
             });
@@ -1521,13 +1589,11 @@ fn merge(first: &mut Item, later: &mut Item) {
                     }
                     take_docs(same, &mut member);
                 }
-                _ => members.push(member),
+                _ => add_member(&mut members, member),
             }
-        } else if first.kind == ItemKind::Interface
-            && (member.kind.is_callable() || member.name() == INDEX)
-        {
-            // An interface's overloads and index signatures are items of
-            // their own, though they share a name.
+        } else if first.kind == ItemKind::Interface && member.name() == INDEX {
+            // Index signatures are items of their own, though they share a
+            // name.
             members.push(member);
         } else {
             declare(&mut members, member);
