@@ -2,7 +2,7 @@
 //! oxc parser. Types are kept as written; nothing is type-checked.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
@@ -17,8 +17,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     BindingPattern, Class, ClassElement, Declaration, ExportDefaultDeclarationKind, Expression,
     FormalParameters, Function, MethodDefinitionKind, ModuleExportName, PropertyKey, Statement,
-    TSAccessibility, TSNamespaceDeclarationBody, TSSignature, TSTypeAnnotation,
-    TSTypeParameterDeclaration,
+    TSAccessibility, TSMethodSignatureKind, TSNamespaceDeclarationBody, TSSignature,
+    TSTypeAnnotation, TSTypeParameterDeclaration,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
@@ -879,6 +879,8 @@ impl Cx<'_> {
         // exported as.
         let exported_names = imports::exported_names(body);
         let mut items: Vec<Item> = Vec::new();
+        // The functions whose body was read.
+        let mut implemented = HashSet::new();
         for statement in body {
             let (declared, exported) = match statement {
                 Statement::ExportDeclaration(e) => {
@@ -904,7 +906,7 @@ impl Cx<'_> {
                     None => continue,
                 },
             };
-            let implemented = has_body(statement);
+            let implements = has_body(statement);
             for mut item in declared {
                 match exported_names.get(item.name()) {
                     Some(how) if exported || how.apart => {
@@ -916,8 +918,10 @@ impl Cx<'_> {
                     _ if !exported && has_exports => item.visibility = Visibility::Private,
                     _ => {}
                 }
+                let again = implements && !implemented.insert(item.path.clone());
                 match overloaded(&mut items, &item) {
-                    Some(existing) if implemented => implement(existing, item),
+                    Some(existing) if again => define_again(existing, item),
+                    Some(existing) if implements => implement(existing, item),
                     _ => declare(&mut items, item),
                 }
             }
@@ -1101,7 +1105,14 @@ impl Cx<'_> {
         ));
         for member in &i.body.body {
             if let Some(m) = self.signature_member(member, &item.path) {
-                add_member(&mut item.members, m);
+                // A getter and its setter are one property.
+                let accessor = matches!(
+                    member,
+                    TSSignature::TSMethodSignature(m) if m.kind != TSMethodSignatureKind::Method
+                );
+                if !accessor || item.members.iter().all(|x| x.path != m.path) {
+                    add_member(&mut item.members, m);
+                }
             }
         }
         vec![item]
@@ -1133,14 +1144,27 @@ impl Cx<'_> {
             }
             TSSignature::TSMethodSignature(m) => {
                 let name = key_name(&m.key, self)?;
-                let mut item = self.item(ItemKind::Method, scope, &name, m.span, m.span.start);
+                let (kind, prefix) = match m.kind {
+                    TSMethodSignatureKind::Method => (ItemKind::Method, ""),
+                    TSMethodSignatureKind::Get => (ItemKind::Property, "get"),
+                    TSMethodSignatureKind::Set => (ItemKind::Property, "set"),
+                };
+                let mut item = self.item(kind, scope, &name, m.span, m.span.start);
+                if item.kind == ItemKind::Property {
+                    item.ty = self.annotation(&m.return_type);
+                }
                 let shown = if m.optional {
                     format!("{name}?")
                 } else {
                     name.clone()
                 };
-                item.signature =
-                    Some(self.signature(&shown, "", &m.type_parameters, &m.params, &m.return_type));
+                item.signature = Some(self.signature(
+                    &shown,
+                    prefix,
+                    &m.type_parameters,
+                    &m.params,
+                    &m.return_type,
+                ));
                 Some(item)
             }
             TSSignature::TSCallSignatureDeclaration(c) => {
@@ -1285,6 +1309,8 @@ impl Cx<'_> {
             text: Some(text),
             ..Signature::default()
         });
+        // The methods whose body was read, and whether they are static.
+        let mut implemented = HashSet::new();
         for element in &c.body.body {
             match element {
                 ClassElement::MethodDefinition(m) => {
@@ -1336,8 +1362,11 @@ impl Cx<'_> {
                             continue;
                         }
                     }
+                    let implements = f.body.is_some();
+                    let again = implements && !implemented.insert((member_name, m.r#static));
                     match overloaded(&mut item.members, &member) {
-                        Some(existing) if f.body.is_some() => implement(existing, member),
+                        Some(existing) if again => define_again(existing, member),
+                        Some(existing) if implements => implement(existing, member),
                         _ => add_member(&mut item.members, member),
                     }
                 }
@@ -1530,11 +1559,20 @@ fn overloaded<'i>(items: &'i mut [Item], item: &Item) -> Option<&'i mut Item> {
 /// Takes the comment of `implementation`, which is none of the overloads
 /// `item` has, if they have none.
 fn implement(item: &mut Item, mut implementation: Item) {
-    let documented = item.declarations().any(|o| o.docs.is_some());
+    let shown = |o: &&Item| o.visibility == item.visibility;
+    let documented = item.declarations().filter(shown).any(|o| o.docs.is_some());
     if !documented && implementation.visibility == item.visibility {
         take_docs(item, &mut implementation);
     }
     item.add_merged_docs(implementation);
+}
+
+/// Puts a function defined once more in place of the one before, unless it
+/// says less.
+fn define_again(item: &mut Item, again: Item) {
+    if again.docs.is_some() || item.declarations().all(|o| o.docs.is_none()) {
+        *item = again;
+    }
 }
 
 /// Whether `statement` is a function with a body: after others of its

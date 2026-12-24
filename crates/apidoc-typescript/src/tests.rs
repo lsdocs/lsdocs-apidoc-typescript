@@ -1428,3 +1428,54 @@ async fn generates_pages() {
         .collect();
     assert_eq!(links, ["index.md#ts.shapes.area"]);
 }
+
+/// The comment of an overload that is not shown is none.
+#[test]
+fn an_implementation_beside_a_hidden_comment() {
+    let items = module(
+        "implementation-hidden",
+        "export function f(a: number): void;\n/** Hidden. @internal */\nexport function f(a: null): void;\n/** Shown. */\nexport function f(a: any): void {}\n",
+    );
+    let f = find(&items, "m.f");
+    assert_eq!((f.docs.as_deref(), f.overloads.len()), (Some("Shown."), 2));
+}
+
+/// A function defined twice is no overload: the later one counts.
+#[test]
+fn functions_defined_twice() {
+    let text = |first: &str, second: &str| {
+        format!(
+            "{first}function f(a) {{}}\n{second}function f(a, b) {{}}\nclass K {{ {first}f(a) {{}} {second}f(a, b) {{}} }}\n"
+        )
+    };
+    for (first, second, signature, docs) in [
+        ("", "/** Second. */ ", "f(a, b)", "Second."),
+        ("/** First. */ ", "/** Second. */ ", "f(a, b)", "Second."),
+        ("/** First. */ ", "", "f(a)", "First."),
+    ] {
+        let items = module("defined-twice", &text(first, second));
+        for path in ["m.f", "m.K.f"] {
+            let f = find(&items, path);
+            assert!(sig(f).ends_with(signature), "{}", sig(f));
+            assert_eq!(f.docs.as_deref(), Some(docs));
+            assert!(f.overloads.is_empty());
+        }
+    }
+}
+
+/// An interface's getter and setter are one property, as a class's are.
+#[test]
+fn accessors_of_an_interface() {
+    let items = module(
+        "interface-accessors",
+        "export interface I { /** X. */ get x(): number; set x(v: number) }\n",
+    );
+    let x = find(&items, "m.I.x");
+    assert_eq!(find(&items, "m.I").members.len(), 1);
+    assert_eq!(
+        (&x.kind, x.docs.as_deref()),
+        (&ItemKind::Property, Some("X."))
+    );
+    assert_eq!(sig(x), "get x(): number");
+    assert_eq!(x.ty.as_deref(), Some("number"));
+}
