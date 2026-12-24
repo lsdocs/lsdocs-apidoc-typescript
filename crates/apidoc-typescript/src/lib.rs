@@ -37,6 +37,9 @@
 //!   enums, constants and variables, namespaces. An interface, namespace
 //!   or enum declared several times in a file is one item with the members
 //!   of all, documented by the first comment that is not internal.
+//!   Overloads of a function, method or constructor are one item with the
+//!   signature and the comment of each; their implementation is left out,
+//!   but for its comment if they have none.
 //!   `private` and `#private` members are private, `protected` ones
 //!   protected; items whose doc comments are tagged `@internal`,
 //!   `@private`, `@hidden` or `@ignore` are private too.

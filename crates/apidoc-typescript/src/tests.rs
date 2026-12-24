@@ -135,20 +135,129 @@ fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
+/// The signature and doc comment of each overload of `item`.
+fn overloads(item: &Item) -> Vec<(&str, Option<&str>)> {
+    let signature = |o: &'_ Item| -> Option<String> { o.signature.as_ref()?.text.clone() };
+    assert!(item.overloads.is_empty() || signature(item).is_none());
+    item.overloads
+        .iter()
+        .map(|o| {
+            let text = o.signature.as_ref().and_then(|s| s.text.as_deref());
+            (text.unwrap(), o.docs.as_deref())
+        })
+        .collect()
+}
+
+/// The implementation is no overload; its comment is shown if there is no
+/// other.
 #[test]
-fn overloads_keep_each_doc_comment_for_its_tags() {
-    let dir = site(
-        "overload-tags",
-        &[(
-            "m.ts",
-            "export function f(a: number): void;\n/** String. */\nexport function f(a: string): void;\n/**\n * Any.\n * @group g\n */\nexport function f(a: unknown): void {}\n",
-        )],
+fn overloads_have_their_signatures_and_comments() {
+    let head = |first: &str| {
+        format!(
+            "{first}export function f(a: number): void;\n/** String. */\nexport function f(a: string): void;\n"
+        )
+    };
+    let implementation = "/** Any. */\nexport function f(a: unknown): void {}\n";
+    let each = [
+        ("function f(a: number): void", None),
+        ("function f(a: string): void", Some("String.")),
+    ];
+    let items = module("overloads", &format!("{}{implementation}", head("")));
+    let f = find(&items, "m.f");
+    assert_eq!(overloads(f), each);
+    assert_eq!(
+        (f.docs.as_deref(), &f.merged_docs),
+        (None, &vec!["Any.".to_owned()])
     );
-    let found = extract(&[Entry::Path("m.ts".into())], &dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    let f = find(&found.items, "m.f");
-    assert_eq!(f.docs.as_deref(), Some("String."));
-    assert_eq!(f.overload_docs, ["Any.\n@group g"]);
+    let items = module("overloads-declared", &head("/** Number. */\n"));
+    let f = find(&items, "m.f");
+    assert_eq!(overloads(f)[0].1, Some("Number."));
+    let bare = "export function f(a: number): void;\nexport function f(a: string): void;\n";
+    let items = module("overloads-bare", &format!("{bare}{implementation}"));
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("Any."));
+    assert!(!f.docs_map.is_empty());
+    assert_eq!(overloads(f).len(), 2);
+    // Only one: the item itself.
+    let one = format!("export function f(a: number): void;\n{implementation}");
+    let items = module("overloads-one", &one);
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("Any."));
+    assert_eq!(sig(f), "function f(a: number): void");
+    assert!(f.overloads.is_empty());
+}
+
+#[test]
+fn overloaded_members_are_one_item() {
+    let items = module(
+        "overloaded-members",
+        "export class K {\n  /** Makes. */\n  constructor(a: number);\n  constructor(a: string);\n  constructor(a: any) {}\n  /** One. */\n  f(a: number): void;\n  /** Two. */\n  f(a: string): void;\n  /** @internal */\n  f(a: null): void;\n  f(a: any): void {}\n  static f(): void {}\n  get g(): number { return 1 }\n  set g(v: number) {}\n}\n\
+         export interface I {\n  (a: number): void;\n  /** Call. */\n  (a: string): void;\n  new (a: number): I;\n  new (a: string): I;\n  f(a: number): void;\n  /** Two. */\n  f?(a: string): void;\n  [k: string]: any;\n  [k: number]: any;\n}\n",
+    );
+    let names = |path| -> Vec<&str> { find(&items, path).members.iter().map(Item::name).collect() };
+    assert_eq!(names("m.K"), ["constructor", "f", "f", "g"]);
+    assert_eq!(
+        overloads(find(&items, "m.K.constructor")),
+        [
+            ("constructor(a: number)", Some("Makes.")),
+            ("constructor(a: string)", None)
+        ]
+    );
+    let f = find(&items, "m.K.f");
+    assert_eq!(
+        overloads(f)[..2],
+        [
+            ("f(a: number): void", Some("One.")),
+            ("f(a: string): void", Some("Two."))
+        ]
+    );
+    let seen: Vec<_> = f.overloads.iter().map(|o| o.visibility).collect();
+    assert_eq!(
+        seen,
+        [Visibility::Public, Visibility::Public, Visibility::Private]
+    );
+    assert_eq!(names("m.I"), ["(call)", "new", "f", "[index]", "[index]"]);
+    assert_eq!(
+        overloads(find(&items, "m.I.(call)")),
+        [
+            ("(a: number): void", None),
+            ("(a: string): void", Some("Call."))
+        ]
+    );
+    assert_eq!(overloads(find(&items, "m.I.f"))[1].0, "f?(a: string): void");
+    let call = &find(&items, "m.I.(call)").overloads[1].signature;
+    assert_eq!(
+        call.as_ref().unwrap().params[0].ty.as_deref(),
+        Some("string")
+    );
+}
+
+/// What is exported by another name has it in each signature.
+#[test]
+fn renamed_overloads() {
+    let items = module(
+        "renamed-overloads",
+        "function f(a: number): void;\nfunction f(a: string): void;\nfunction f(a: any): void {}\nexport { f as g };\n",
+    );
+    let shown: Vec<_> = overloads(find(&items, "m.g")).iter().map(|o| o.0).collect();
+    assert_eq!(
+        shown,
+        ["function g(a: number): void", "function g(a: string): void"]
+    );
+}
+
+/// The overloads of a declaration that is not shown are not either.
+#[test]
+fn overloads_of_a_hidden_declaration_are_hidden() {
+    let items = module(
+        "hidden-overloads",
+        "export interface I { f(a: number): void }\n/** @internal */\nexport interface I { f(a: string): void; f(a: null): void }\n",
+    );
+    let f = find(&items, "m.I.f");
+    assert_eq!(f.visibility, Visibility::Public);
+    let seen: Vec<_> = f.overloads.iter().map(|o| o.visibility).collect();
+    let hidden = Visibility::Private;
+    assert_eq!(seen, [Visibility::Public, hidden, hidden]);
 }
 
 /// The items of the module `m`, whose source is `text`.
@@ -186,10 +295,10 @@ fn an_interface_declared_again_is_one_item() {
     let i = find(&items, "m.I");
     assert_eq!(
         members(&items, "m.I"),
-        public(&["a", "same", "f", "b", "f", "c"])
+        public(&["a", "same", "f", "b", "c"])
     );
     assert_eq!(i.docs.as_deref(), Some("Documented.\n@group g"));
-    assert_eq!(i.overload_docs, ["Third."]);
+    assert_eq!(i.merged_docs, ["Third."]);
     assert_eq!(i.bases, ["A", "B"]);
     assert_eq!(sig(i), "interface I<T> extends A, B");
     assert_eq!(find(&items, "m.I.same").docs.as_deref(), Some("The same."));
@@ -243,9 +352,10 @@ fn a_class_and_its_interface_are_one_item() {
         assert_eq!(p.bases, ["Base", "Emitter"]);
         let mut names: Vec<&str> = p.members.iter().map(Item::name).collect();
         names.sort_unstable();
-        assert_eq!(names, ["x", "x", "y"]);
+        assert_eq!(names, ["x", "y"]);
+        assert_eq!(find(&items, "m.P.x").overloads.len(), 2);
     }
-    // Overloads stay; a property of both is one.
+    // A static method is another one; a property of both is one.
     let interface = "export interface P { on(e: 'a'): this; on(e: 'b'): this; [k: string]: any; [k: number]: any; /** Z. */ z: number }\n";
     let class = "export class P { static on(): void {} on(e: any): void {} z = 1 }\n";
     for text in [format!("{class}{interface}"), format!("{interface}{class}")] {
@@ -254,7 +364,7 @@ fn a_class_and_its_interface_are_one_item() {
             let p = find(&items, "m.P");
             p.members.iter().filter(|m| m.name() == name).count()
         };
-        assert_eq!((count("on"), count("[index]"), count("z")), (4, 2, 1));
+        assert_eq!((count("on"), count("[index]"), count("z")), (2, 2, 1));
         assert_eq!(find(&items, "m.P.z").docs.as_deref(), Some("Z."));
         assert_eq!(sig(find(&items, "m.P.z")), "z = 1");
     }
@@ -383,7 +493,8 @@ fn the_most_visible_declaration_of_a_name_is_shown() {
     );
     let f = find(&items, "m.f");
     assert_eq!(f.visibility, Visibility::Public);
-    assert!(sig(f).contains("a: string"), "{}", sig(f));
+    let seen: Vec<_> = f.overloads.iter().map(|o| o.visibility).collect();
+    assert_eq!(seen, [Visibility::Private, Visibility::Public]);
     assert_eq!(members(&items, "m.N"), public(&["g", "a"]));
 }
 
@@ -1316,4 +1427,80 @@ async fn generates_pages() {
         })
         .collect();
     assert_eq!(links, ["index.md#ts.shapes.area"]);
+}
+
+/// The comment of an overload that is not shown is none.
+#[test]
+fn an_implementation_beside_a_hidden_comment() {
+    let items = module(
+        "implementation-hidden",
+        "export function f(a: number): void;\n/** Hidden. @internal */\nexport function f(a: null): void;\n/** Shown. */\nexport function f(a: any): void {}\n",
+    );
+    let f = find(&items, "m.f");
+    assert_eq!((f.docs.as_deref(), f.overloads.len()), (Some("Shown."), 2));
+}
+
+/// A function defined twice is no overload: the later one counts.
+#[test]
+fn functions_defined_twice() {
+    let text = |first: &str, second: &str| {
+        format!(
+            "{first}function f(a) {{}}\n{second}function f(a, b) {{}}\nclass K {{ {first}f(a) {{}} {second}f(a, b) {{}} }}\n"
+        )
+    };
+    for (first, second, signature, docs) in [
+        ("", "/** Second. */ ", "f(a, b)", "Second."),
+        ("/** First. */ ", "/** Second. */ ", "f(a, b)", "Second."),
+        ("/** First. */ ", "", "f(a)", "First."),
+    ] {
+        let items = module("defined-twice", &text(first, second));
+        for path in ["m.f", "m.K.f"] {
+            let f = find(&items, path);
+            assert!(sig(f).ends_with(signature), "{}", sig(f));
+            assert_eq!(f.docs.as_deref(), Some(docs));
+            assert!(f.overloads.is_empty());
+        }
+    }
+}
+
+/// An interface's getter and setter are one property, as a class's are.
+#[test]
+fn accessors_of_an_interface() {
+    let items = module(
+        "interface-accessors",
+        "export interface I { /** X. */ get x(): number; set x(v: number) }\n",
+    );
+    let x = find(&items, "m.I.x");
+    assert_eq!(find(&items, "m.I").members.len(), 1);
+    assert_eq!(
+        (&x.kind, x.docs.as_deref()),
+        (&ItemKind::Property, Some("X."))
+    );
+    assert_eq!(sig(x), "get x(): number");
+    assert_eq!(x.ty.as_deref(), Some("number"));
+}
+
+/// The getter is what a property with both is, with either's comment.
+#[test]
+fn accessors_in_any_order() {
+    for (name, open) in [
+        ("class", "export class K {"),
+        ("interface", "export interface K {"),
+    ] {
+        let end = if name == "class" { " {}" } else { ";" };
+        let text = format!(
+            "{open} get x(): number{end} /** S. */ set x(v: number){end} set y(v: string){end} /** Y. */ get y(): string{end} }}\n"
+        );
+        let items = module(&format!("accessors-{name}"), &text);
+        assert_eq!(find(&items, "m.K").members.len(), 2);
+        for (path, signature, docs) in [
+            ("m.K.x", "get x(): number", "S."),
+            ("m.K.y", "get y(): string", "Y."),
+        ] {
+            let item = find(&items, path);
+            assert_eq!(sig(item), signature);
+            assert_eq!(item.docs.as_deref(), Some(docs));
+            assert!(item.ty.is_some());
+        }
+    }
 }
