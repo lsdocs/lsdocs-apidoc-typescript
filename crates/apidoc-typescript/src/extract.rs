@@ -93,6 +93,9 @@ fn holds(entry: &str, file: &str) -> bool {
 pub(crate) struct Found {
     pub items: Vec<Item>,
     pub files: Vec<String>,
+    /// The directories walked, and what is not there yet: a change to one
+    /// is a reason to extract again.
+    pub looked_for: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -147,8 +150,14 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         let full = root.join(path);
         if full.is_dir() {
             let mut files = Vec::new();
-            walk(&full, "", &mut files);
+            let mut dirs = Vec::new();
+            walk(&full, "", &mut files, &mut dirs);
             files.sort();
+            let below = |rel: String| format!("{}/{rel}", path.trim_end_matches('/'));
+            let dirs = dirs.into_iter().map(below);
+            found
+                .looked_for
+                .extend(dirs.map(|d| d.trim_end_matches('/').to_owned()));
             for rel in files {
                 let Some(module_stem) = stem(&rel) else {
                     continue;
@@ -194,6 +203,7 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
                 shown: path.to_owned(),
             });
         } else {
+            found.looked_for.push(path.to_owned());
             found.diagnostics.push(problem(
                 path,
                 None,
@@ -302,8 +312,10 @@ fn relative(base: &str, key: &str) -> String {
 }
 
 /// Source files under `dir`, relative to it, skipping `node_modules`,
-/// hidden entries and tests (`*.test.ts`, `*.spec.ts`).
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+/// hidden entries and tests (`*.test.ts`, `*.spec.ts`), and in `dirs` the
+/// directories, `dir` too.
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>, dirs: &mut Vec<String>) {
+    dirs.push(prefix.to_owned());
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -318,7 +330,7 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
             format!("{prefix}/{name}")
         };
         if entry.path().is_dir() {
-            walk(&entry.path(), &rel, out);
+            walk(&entry.path(), &rel, out, dirs);
         } else if stem(&name).is_some_and(|s| !s.ends_with(".test") && !s.ends_with(".spec")) {
             out.push(rel);
         }

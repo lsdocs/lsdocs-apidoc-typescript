@@ -77,6 +77,32 @@ export class Circle extends Shape {
 It takes the text, `@remarks`, the parameters and the return value. What
 the comment says itself of a parameter or the return value stands.
 
+## Generated pages
+
+With the setting `pages`, the plugin makes the pages of the API:
+
+```toml
+paths = ["src"]
+
+[pages]
+root = "api"             # required: the directory of the pages
+split = "class"          # a page per module (default), class or item
+markup = "md"            # of the built-in templates, or "rst"
+# templates = "templates"  # a directory of your own Jinja templates
+exclude = ["internal/*"]
+```
+
+The module `io/read` is on `api/io/read/index`, and with `split = "class"`
+its class `Reader` on `api/io/read/Reader`.
+
+A template places items with the auto directives, `{{ auto(item) }}`; yours
+are files named for what a page is about, such as `module.md.jinja`,
+`class.md.jinja` or `item.md.jinja`. A pattern in `exclude` that fits a
+module leaves out the pages below it too.
+
+A page you write at the path of a generated one takes its place, and links
+to an item go to the written page that places it.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-typescript` executable is
@@ -97,6 +123,8 @@ version. It needs nothing besides itself at run time.
 
 ## Known limitations
 
+- A directory in `paths` must not hold the output directory (as `"."` does):
+  the scripts of the site would be documented too.
 - Re-exports are followed through relative specifiers (`./shapes`), not
   through packages, `paths` of a `tsconfig.json`, or `imports` of a
   `package.json`.
