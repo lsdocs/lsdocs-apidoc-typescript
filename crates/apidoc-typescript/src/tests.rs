@@ -1195,6 +1195,74 @@ fn looks_for_new_files() {
     assert_eq!(found.looked_for, ["later", "src", "src/io", "src/io/deep"]);
 }
 
+/// What would be read in place of a file that is only read for others. What
+/// a directory that is listed would show is left out.
+#[test]
+fn looks_for_better_sources() {
+    let dir = site(
+        "better",
+        &[
+            (
+                "src/index.ts",
+                "export * from \"../lib/x\";\nexport * from \"../lib/y\";\nexport * from \"./z\";\n",
+            ),
+            ("lib/x.js", "export class A {}"),
+            ("lib/y/index.ts", "export class B {}"),
+            ("src/z.js", "export class C {}"),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!(["src"])).unwrap();
+    let found = extract(&entries, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let all = [found.files, found.looked_for].concat();
+    for file in ["lib/x.ts", "lib/x.d.ts", "lib/x.js", "lib/y.ts", "lib/y.js"] {
+        assert!(all.iter().any(|f| f == file), "no {file} in {all:?}");
+    }
+    for file in ["lib/x.jsx", "lib/x/index.ts", "lib/y/index.js", "src/z.ts"] {
+        assert!(!all.iter().any(|f| f == file), "{file} in {all:?}");
+    }
+}
+
+/// A network share keeps its two slashes.
+#[cfg(windows)]
+#[test]
+fn file_on_a_share() {
+    let file = std::path::Path::new(r"\\server\share\src\a.ts");
+    let found = super::imports::candidates(file, "./b");
+    assert_eq!(found[0].to_str(), Some("//server/share/src/b.ts"));
+}
+
+/// A file is one module, however an import writes its path.
+#[test]
+fn file_by_another_spelling() {
+    let dir = site(
+        "spelling",
+        &[
+            (
+                "src/index.ts",
+                "export { C } from \"./Case\";\nexport { P } from \"../lib/In\";\nexport { Q } from \"../lib/in\";\n",
+            ),
+            ("src/case.ts", "/** One. */\nexport class C {}"),
+            ("lib/in.ts", "export class P {}\nexport class Q {}"),
+        ],
+    );
+    if !dir.join("src/Case.ts").is_file() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return; // Two files, where case counts.
+    }
+    let entries: Vec<Entry> = serde_json::from_value(json!(["src"])).unwrap();
+    let found = extract(&entries, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let index = found.items.iter().find(|i| i.path == ["index"]).unwrap();
+    let c = index.members.iter().find(|m| m.name() == "C").unwrap();
+    assert!(c.reexport_of.is_some(), "{c:?}");
+    let read = found
+        .files
+        .iter()
+        .filter(|f| f.to_lowercase() == "lib/in.ts");
+    assert_eq!(read.count(), 1, "{:?}", found.files);
+}
+
 #[tokio::test]
 async fn generates_pages() {
     let dir = site(

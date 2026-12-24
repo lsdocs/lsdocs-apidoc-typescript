@@ -11,7 +11,7 @@ use oxc_ast::ast::{
 };
 use oxc_span::Span;
 
-use crate::extract::{Cx, binding_name, export_name, namespace_signature, normalise};
+use crate::extract::{Cx, binding_name, export_name, namespace_signature, normalise, root_of};
 
 /// How a module exports something it declares.
 pub(crate) struct Exported {
@@ -250,11 +250,8 @@ pub(crate) fn candidates(file: &Path, specifier: &str) -> Vec<PathBuf> {
         return Vec::new();
     };
     let dir = dir.to_string_lossy().replace('\\', "/");
-    let absolute = dir.starts_with('/');
-    let mut path = normalise(&format!("{dir}/{specifier}"));
-    if absolute {
-        path.insert(0, '/');
-    }
+    let normal = normalise(&format!("{dir}/{specifier}"));
+    let path = format!("{}{normal}", root_of(&dir));
     // `./shapes.js` is `shapes.ts` before it is compiled, and `./shapes.ts`
     // is `shapes.d.ts` where only that is left.
     let sources: &[(&str, &[&str])] = &[
