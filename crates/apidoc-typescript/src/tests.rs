@@ -1195,8 +1195,8 @@ fn looks_for_new_files() {
     assert_eq!(found.looked_for, ["later", "src", "src/io", "src/io/deep"]);
 }
 
-/// What would be read in place of a file that is only read for others. What
-/// a directory that is listed would show is left out.
+/// What would be read in place of a file that is only read for others is
+/// seen in the list of its directory.
 #[test]
 fn looks_for_better_sources() {
     let dir = site(
@@ -1215,12 +1215,19 @@ fn looks_for_better_sources() {
     let found = extract(&entries, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     let all = [found.files, found.looked_for].concat();
-    for file in ["lib/x.ts", "lib/x.d.ts", "lib/x.js", "lib/y.ts", "lib/y.js"] {
-        assert!(all.iter().any(|f| f == file), "no {file} in {all:?}");
-    }
-    for file in ["lib/x.jsx", "lib/x/index.ts", "lib/y/index.js", "src/z.ts"] {
-        assert!(!all.iter().any(|f| f == file), "{file} in {all:?}");
-    }
+    let mut all = all;
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            "lib",
+            "lib/x.js",
+            "lib/y/index.ts",
+            "src",
+            "src/index.ts",
+            "src/z.js"
+        ]
+    );
 }
 
 /// A network share keeps its two slashes.

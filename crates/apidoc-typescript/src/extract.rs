@@ -280,10 +280,10 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
     if run.cancelled() {
         return Err("cancelled".into());
     }
-    // Where the files would be that are exported from, but are not there, or
-    // that would be read in place of one: they are once they are there. A
-    // directory that is listed shows what comes into it.
-    let listed: BTreeSet<String> = found
+    // Where the files would be that are exported from, but are not there:
+    // they are read once they are. What would be read in place of one shows
+    // in the list of its directory.
+    let mut listed: BTreeSet<String> = found
         .looked_for
         .iter()
         .map(|dir| file_key(&root.join(dir)))
@@ -297,18 +297,23 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
     for (file, specifier) in exports {
         let candidates = imports::candidates(&root.join(file), specifier);
         let there = candidates.iter().position(|p| p.is_file());
-        let better = there.unwrap_or(candidates.len());
-        for path in &candidates[..better] {
-            let dir = path.ancestors().skip(1).find(|dir| dir.is_dir());
-            if dir.is_some_and(|dir| listed.contains(&file_key(dir))) {
+        for path in &candidates[..there.unwrap_or(candidates.len())] {
+            if there.is_none() {
+                let shown = relative(&base, &file_key(path));
+                if seen.insert(shown.clone()) {
+                    found.files.push(shown);
+                }
                 continue;
             }
-            let shown = relative(&base, &file_key(path));
-            if seen.insert(shown.clone()) {
-                match there {
-                    Some(_) => found.looked_for.push(shown),
-                    None => found.files.push(shown),
-                }
+            let dir = path.ancestors().skip(1).find(|dir| dir.is_dir());
+            let Some(dir) = dir.map(file_key) else {
+                continue;
+            };
+            if listed.insert(dir.clone()) {
+                found.looked_for.push(match relative(&base, &dir) {
+                    here if here.is_empty() => ".".to_owned(),
+                    shown => shown,
+                });
             }
         }
     }
