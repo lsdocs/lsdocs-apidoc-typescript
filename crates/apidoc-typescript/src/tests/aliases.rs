@@ -291,6 +291,7 @@ fn files_that_decide() {
         "src/jsconfig.json",
         "tsconfig.json",
         "base.json",
+        "base",
         "app/tsconfig.json",
         "lib/later.ts",
         "lib/later/index.ts",
@@ -346,4 +347,153 @@ fn a_broken_config() {
     let said: Vec<&str> = found.diagnostics.iter().map(|d| &*d.message).collect();
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("tsconfig.json"), "{said:?}");
+}
+
+/// Another name for something of the module itself is no alias.
+#[test]
+fn renamed_exports_of_their_own() {
+    let index = "export class B {}\nexport { B as C };\nexport default B;\n";
+    let config = r#"{"compilerOptions": {"baseUrl": "./lib", "paths": {"*": ["./types/*"]}}}"#;
+    for (label, config) in [("own", config), ("own-broken", "{ oops")] {
+        let found = package(label, &[("src/index.ts", index), ("tsconfig.json", config)]);
+        assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+        assert_eq!(found.files, ["src/index.ts"]);
+    }
+}
+
+/// An empty config says nothing.
+#[test]
+fn empty_configs() {
+    for (label, config) in [("empty", ""), ("comment", "// Later.\n")] {
+        let files = [
+            ("src/index.ts", "export * from \"react\";\n"),
+            ("tsconfig.json", config),
+        ];
+        let found = package(label, &files);
+        assert!(found.diagnostics.is_empty(), "{:?}", found.diagnostics);
+    }
+}
+
+#[test]
+fn every_star_of_an_import() {
+    let config = r##"{"imports": {"#c/*": "./src/*/*.js"}}"##;
+    let files = [("package.json", config), ("src/a/a.ts", A)];
+    finds_a("stars", "export * from \"#c/a\";\n", &files);
+}
+
+/// `null` takes back what an extended config says, and of several, the last
+/// one counts.
+#[test]
+fn what_extending_configs_replace() {
+    let index = "export * from \"lib/a\";\n";
+    let base = r#"{"compilerOptions": {"baseUrl": ".", "paths": {"lib/*": ["./no/*"]}}}"#;
+    let no = "export class No {}\n";
+    let config = r#"{"extends": "./base.json", "compilerOptions": {"paths": null}}"#;
+    let files = [
+        ("tsconfig.json", config),
+        ("base.json", base),
+        ("lib/a.ts", A),
+        ("no/a.ts", no),
+    ];
+    finds_a("null-paths", index, &files);
+    let config = r#"{"extends": "./base.json", "compilerOptions": {"baseUrl": null, "paths": {}}}"#;
+    let found = package(
+        "null-base",
+        &[
+            ("src/index.ts", index),
+            ("tsconfig.json", config),
+            ("base.json", base),
+            ("lib/a.ts", A),
+        ],
+    );
+    assert!(names(&found).is_empty());
+    finds_a(
+        "last",
+        index,
+        &[
+            ("tsconfig.json", r#"{"extends": ["./base", "./last"]}"#),
+            ("base.json", base),
+            (
+                "last.json",
+                r#"{"compilerOptions": {"paths": {"lib/*": ["./lib/*"]}}}"#,
+            ),
+            ("lib/a.ts", A),
+            ("no/a.ts", no),
+        ],
+    );
+}
+
+#[test]
+fn references_of_references() {
+    finds_a(
+        "nested-references",
+        "export * from \"@/a\";\n",
+        &[
+            ("tsconfig.json", r#"{"references": [{"path": "./app"}]}"#),
+            (
+                "app/tsconfig.json",
+                r#"{"references": [{"path": "./tsconfig.lib.json"}, {"path": ".."}]}"#,
+            ),
+            (
+                "app/tsconfig.lib.json",
+                r#"{"compilerOptions": {"paths": {"@/*": ["../src/*"]}}}"#,
+            ),
+            ("src/a.ts", A),
+        ],
+    );
+}
+
+/// A project may be within a `node_modules` itself.
+#[test]
+fn project_in_node_modules() {
+    let dir = site(
+        "alias-within",
+        &[
+            ("node_modules/p/src/index.ts", "export * from \"@/a\";\n"),
+            ("node_modules/p/src/a.ts", A),
+            (
+                "node_modules/p/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}"#,
+            ),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!(["src/index.ts"])).unwrap();
+    let found = extract(&entries, &dir.join("node_modules/p"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(names(&found), ["A"]);
+}
+
+/// A config above the repository is not the project's, and a pattern
+/// without a file is not looked for below `baseUrl`.
+#[test]
+fn where_the_search_ends() {
+    let config = r#"{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["./no/*"]}}}"#;
+    let dir = site(
+        "alias-ends",
+        &[
+            ("tsconfig.json", config),
+            ("lib/a.ts", A),
+            ("@/a.ts", A),
+            ("index.ts", "export * from \"@/a\";\n"),
+            ("repo/.git/HEAD", ""),
+            ("repo/index.ts", "export * from \"lib/a\";\n"),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!(["index.ts"])).unwrap();
+    let (outer, inner) = (
+        extract(&entries, &dir),
+        extract(&entries, &dir.join("repo")),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(names(&outer).is_empty());
+    assert!(names(&inner).is_empty());
+    assert!(!inner.files.iter().any(|f| f.starts_with("..")));
+}
+
+/// Quotes and comment signs in strings are text.
+#[test]
+fn strings_of_a_config() {
+    let config = "{\"x\": \"a \\\" // b\", \"y\": \"\\\\\", /* \" */\r\n \"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}";
+    let files = [("tsconfig.json", config), ("src/a.ts", A)];
+    finds_a("strings", "export * from \"@/a\";\n", &files);
 }

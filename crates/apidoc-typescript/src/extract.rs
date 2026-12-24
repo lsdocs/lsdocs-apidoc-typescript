@@ -295,7 +295,8 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
     let exports = modules
         .iter()
         .flat_map(|m| &m.imports)
-        .filter(|i| i.exported)
+        // Without a specifier, it is something of the module itself.
+        .filter(|i| i.exported && !i.written.is_empty())
         .filter_map(|i| Some((&i.location.as_ref()?.file, &i.written)));
     for (file, specifier) in exports {
         let file = root.join(file);

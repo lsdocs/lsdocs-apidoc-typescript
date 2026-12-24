@@ -127,7 +127,8 @@ version. It needs nothing besides itself at run time.
   the scripts of the site would be documented too.
 - Re-exports are followed through relative specifiers (`./shapes`), `paths`
   and `baseUrl` of a `tsconfig.json`, and `imports` of a `package.json`, not
-  through packages, those of the same repository included.
+  through packages. One of the same repository is followed if `paths` names
+  its source files, not its directory.
 - Of a `tsconfig.json`, `include`, `rootDirs` and `outDir` are not read, nor
   is one it extends from a package. An entry of `imports` that leads to
   compiled files (`./dist/shapes.js`) finds those, not their source.

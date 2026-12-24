@@ -3,7 +3,7 @@
 //! `package.json`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -72,8 +72,16 @@ struct TsConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Options {
-    base_url: Option<String>,
-    paths: Option<BTreeMap<String, Strings>>,
+    #[serde(deserialize_with = "given")]
+    base_url: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
+    paths: Option<Option<BTreeMap<String, Strings>>>,
+}
+
+/// What an option is given as, `null` too: it takes back what a config that
+/// is extended says.
+fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,9 +104,9 @@ struct Patterns {
 }
 
 impl Patterns {
-    /// The paths `specifier` stands for, in order; `None` if no pattern
-    /// has it.
-    fn of(&self, specifier: &str) -> Option<Vec<PathBuf>> {
+    /// The paths `specifier` stands for, in order, from `dir` if that is
+    /// another directory; `None` if no pattern has it.
+    fn of(&self, specifier: &str, dir: Option<&Path>) -> Option<Vec<PathBuf>> {
         let (star, Strings(targets)) = match self.targets.get(specifier) {
             Some(targets) => ("", targets),
             None => self
@@ -112,9 +120,17 @@ impl Patterns {
                 .max_by_key(|(start, ..)| *start)
                 .map(|(_, star, targets)| (star, targets))?,
         };
-        let path = |target: &String| self.dir.join(target.replacen('*', star, 1));
-        Some(targets.iter().map(path).collect())
+        let dir = dir.unwrap_or(&self.dir);
+        let paths = targets.iter().map(|target| target.replace('*', star));
+        Some(paths.filter_map(|path| below(dir, &path)).collect())
     }
+}
+
+/// `path` from `dir`, unless it is a package's: what one has is not of this
+/// project.
+fn below(dir: &Path, path: &str) -> Option<PathBuf> {
+    let of_package = path.split(['/', '\\']).any(|part| part == "node_modules");
+    (!of_package).then(|| dir.join(path))
 }
 
 /// What a `tsconfig.json` says, with those it extends.
@@ -127,21 +143,12 @@ struct Scope {
 impl Scope {
     /// The paths `specifier` stands for, in order.
     fn of(&self, specifier: &str) -> Vec<PathBuf> {
-        let found = self.paths.as_ref().and_then(|paths| match &self.base_url {
-            Some(dir) => Patterns {
-                dir: dir.clone(),
-                ..paths.clone()
-            }
-            .of(specifier),
-            None => paths.of(specifier),
-        });
-        let below = || {
-            self.base_url
-                .iter()
-                .map(|dir| dir.join(specifier))
-                .collect()
-        };
-        found.unwrap_or_else(below)
+        let base = self.base_url.as_deref();
+        let found = self.paths.as_ref().and_then(|p| p.of(specifier, base));
+        found.unwrap_or_else(|| {
+            let path = base.and_then(|dir| below(dir, specifier));
+            path.into_iter().collect()
+        })
     }
 }
 
@@ -168,7 +175,11 @@ impl Configs {
             return None;
         }
         let read = std::fs::read_to_string(path).map_err(|e| e.to_string());
-        let read = read.and_then(|t| serde_json::from_str(&plain(&t)).map_err(|e| e.to_string()));
+        let read = read.and_then(|text| {
+            let text = plain(&text);
+            let text = if text.trim().is_empty() { "{}" } else { &text };
+            serde_json::from_str(text).map_err(|e| e.to_string())
+        });
         match read {
             Ok(value) => Some(value),
             Err(e) => {
@@ -183,17 +194,24 @@ impl Configs {
         let Some(path) = self.nearest(dir, &["tsconfig.json", "jsconfig.json"]) else {
             return;
         };
-        let (scope, references) = self.scope(&path, dir_of(&path), &mut Vec::new());
-        self.scopes.push(scope);
-        for Reference { path: to } in references {
-            let to = dir_of(&path).join(to);
-            let to = if to.extension().is_some_and(|e| e == "json") {
-                to
-            } else {
-                to.join("tsconfig.json")
-            };
-            let (scope, _) = self.scope(&to, dir_of(&to), &mut Vec::new());
+        // Those it refers to after it, and what they refer to.
+        let mut configs = vec![path];
+        let mut seen = BTreeSet::new();
+        while let Some(path) = configs.pop() {
+            if !seen.insert(imports::absolute(&path)) {
+                continue;
+            }
+            let dir = dir_of(&path);
+            let (scope, references) = self.scope(&path, dir, &mut Vec::new());
             self.scopes.push(scope);
+            configs.extend(references.iter().rev().map(|to| {
+                let to = dir.join(&to.path);
+                if to.extension().is_some_and(|e| e == "json") {
+                    to
+                } else {
+                    to.join("tsconfig.json")
+                }
+            }));
         }
     }
 
@@ -268,15 +286,19 @@ impl Configs {
             None => dir.join(path),
         };
         if let Some(base) = &options.base_url {
-            scope.base_url = Some(here(base));
+            scope.base_url = base.as_deref().map(here);
         }
-        if let Some(mut targets) = options.paths {
-            for target in targets.values_mut().flat_map(|t| &mut t.0) {
+        if let Some(mut paths) = options.paths {
+            for target in paths
+                .iter_mut()
+                .flat_map(BTreeMap::values_mut)
+                .flat_map(|t| &mut t.0)
+            {
                 if target.starts_with("${configDir}") {
                     *target = here(target).to_string_lossy().into_owned();
                 }
             }
-            scope.paths = Some(Patterns {
+            scope.paths = paths.map(|targets| Patterns {
                 dir: dir.to_path_buf(),
                 targets,
             });
@@ -378,9 +400,7 @@ impl Specifiers {
         };
         let of_scopes = configs.scopes.iter().flat_map(|s| s.of(specifier));
         let mut out: Vec<PathBuf> = of_scopes.collect();
-        out.extend(configs.imports.of(specifier).unwrap_or_default());
-        // What a package has is not of this project.
-        out.retain(|p| !p.components().any(|c| c.as_os_str() == "node_modules"));
+        out.extend(configs.imports.of(specifier, None).unwrap_or_default());
         out
     }
 
