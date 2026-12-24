@@ -1,8 +1,9 @@
 //! TypeScript (and JavaScript) source to API items, statically, with the
 //! oxc parser. Types are kept as written; nothing is type-checked.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::docstring::{closes, fence, leaves_item, list_content};
 use lsdocs_apidoc::{
@@ -218,12 +219,27 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         .map(|job| (file_key(&job.full), job.module.clone()))
         .collect();
     let names: BTreeSet<&String> = modules_of.values().collect();
+    // The module of each file there is, however its path is written.
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let mut known: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for job in &jobs {
+        if let Some(file) = real(&job.full) {
+            known.entry(file).or_insert_with(|| job.module.clone());
+        }
+    }
+    let known = RefCell::new(known);
     // The path of the module `specifier` names in `file`: that of a file no
     // entry holds is the file's.
     let resolve = |file: &Path, specifier: &str| match imports::file_of(file, specifier) {
         Some(found) => {
             let key = file_key(&found);
-            modules_of.get(&key).cloned().unwrap_or(key)
+            if let Some(module) = modules_of.get(&key) {
+                return module.clone();
+            }
+            match real(&found) {
+                Some(file) => known.borrow_mut().entry(file).or_insert(key).clone(),
+                None => key,
+            }
         }
         None => specifier.to_owned(),
     };
@@ -265,17 +281,39 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         return Err("cancelled".into());
     }
     // Where the files would be that are exported from, but are not there:
-    // they are read once they are.
-    let missing = modules
+    // they are read once they are. What would be read in place of one shows
+    // in the list of its directory.
+    let mut listed: BTreeSet<String> = found
+        .looked_for
+        .iter()
+        .map(|dir| file_key(&root.join(dir)))
+        .collect();
+    let mut seen: BTreeSet<String> = found.files.iter().cloned().collect();
+    let exports = modules
         .iter()
         .flat_map(|m| &m.imports)
-        .filter(|i| i.exported && i.from == [i.written.clone()])
+        .filter(|i| i.exported)
         .filter_map(|i| Some((&i.location.as_ref()?.file, &i.written)));
-    for (file, specifier) in missing {
-        for path in imports::candidates(&root.join(file), specifier) {
-            let shown = relative(&base, &file_key(&path));
-            if !found.files.contains(&shown) {
-                found.files.push(shown);
+    for (file, specifier) in exports {
+        let candidates = imports::candidates(&root.join(file), specifier);
+        let there = candidates.iter().position(|p| p.is_file());
+        for path in &candidates[..there.unwrap_or(candidates.len())] {
+            if there.is_none() {
+                let shown = relative(&base, &file_key(path));
+                if seen.insert(shown.clone()) {
+                    found.files.push(shown);
+                }
+                continue;
+            }
+            let dir = path.ancestors().skip(1).find(|dir| dir.is_dir());
+            let Some(dir) = dir.map(file_key) else {
+                continue;
+            };
+            if listed.insert(dir.clone()) {
+                found.looked_for.push(match relative(&base, &dir) {
+                    here if here.is_empty() => ".".to_owned(),
+                    shown => shown,
+                });
             }
         }
     }
@@ -290,11 +328,18 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
 /// The path of a file, to tell files apart by.
 fn file_key(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
-    let normal = normalise(&text);
-    if text.starts_with('/') {
-        format!("/{normal}")
+    format!("{}{}", root_of(&text), normalise(&text))
+}
+
+/// What [`normalise`] takes off the start of an absolute `path`: on
+/// Windows, two slashes are a network share's.
+pub(crate) fn root_of(path: &str) -> &'static str {
+    if cfg!(windows) && path.starts_with("//") {
+        "//"
+    } else if path.starts_with('/') {
+        "/"
     } else {
-        normal
+        ""
     }
 }
 
