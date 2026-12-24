@@ -1105,13 +1105,14 @@ impl Cx<'_> {
         ));
         for member in &i.body.body {
             if let Some(m) = self.signature_member(member, &item.path) {
-                // A getter and its setter are one property.
-                let accessor = matches!(
-                    member,
-                    TSSignature::TSMethodSignature(m) if m.kind != TSMethodSignatureKind::Method
-                );
-                if !accessor || item.members.iter().all(|x| x.path != m.path) {
-                    add_member(&mut item.members, m);
+                match member {
+                    TSSignature::TSMethodSignature(s)
+                        if s.kind != TSMethodSignatureKind::Method =>
+                    {
+                        let getter = s.kind == TSMethodSignatureKind::Get;
+                        add_accessor(&mut item.members, m, getter);
+                    }
+                    _ => add_member(&mut item.members, m),
                 }
             }
         }
@@ -1357,10 +1358,9 @@ impl Cx<'_> {
                     ));
                     if kind == ItemKind::Property {
                         member.ty = self.annotation(&f.return_type);
-                        // A getter and its setter are one property.
-                        if item.members.iter().any(|x| x.path == member.path) {
-                            continue;
-                        }
+                        let getter = m.kind == MethodDefinitionKind::Get;
+                        add_accessor(&mut item.members, member, getter);
+                        continue;
                     }
                     let implements = f.body.is_some();
                     let again = implements && !implemented.insert((member_name, m.r#static));
@@ -1537,6 +1537,24 @@ fn add_member(members: &mut Vec<Item>, member: Item) {
     match overloaded(members, &member) {
         Some(existing) => existing.add_overload(member),
         None => members.push(member),
+    }
+}
+
+/// Adds an accessor of a class or an interface: a getter and its setter
+/// are one property, which is as the getter has it.
+fn add_accessor(members: &mut Vec<Item>, mut member: Item, getter: bool) {
+    let Some(existing) = members.iter_mut().find(|m| m.path == member.path) else {
+        members.push(member);
+        return;
+    };
+    if existing.kind != member.kind {
+        return;
+    }
+    if getter {
+        std::mem::swap(existing, &mut member);
+    }
+    if existing.visibility == member.visibility {
+        take_docs(existing, &mut member);
     }
 }
 

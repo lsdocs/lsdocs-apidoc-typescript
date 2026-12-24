@@ -1479,3 +1479,28 @@ fn accessors_of_an_interface() {
     assert_eq!(sig(x), "get x(): number");
     assert_eq!(x.ty.as_deref(), Some("number"));
 }
+
+/// The getter is what a property with both is, with either's comment.
+#[test]
+fn accessors_in_any_order() {
+    for (name, open) in [
+        ("class", "export class K {"),
+        ("interface", "export interface K {"),
+    ] {
+        let end = if name == "class" { " {}" } else { ";" };
+        let text = format!(
+            "{open} get x(): number{end} /** S. */ set x(v: number){end} set y(v: string){end} /** Y. */ get y(): string{end} }}\n"
+        );
+        let items = module(&format!("accessors-{name}"), &text);
+        assert_eq!(find(&items, "m.K").members.len(), 2);
+        for (path, signature, docs) in [
+            ("m.K.x", "get x(): number", "S."),
+            ("m.K.y", "get y(): string", "Y."),
+        ] {
+            let item = find(&items, path);
+            assert_eq!(sig(item), signature);
+            assert_eq!(item.docs.as_deref(), Some(docs));
+            assert!(item.ty.is_some());
+        }
+    }
+}
