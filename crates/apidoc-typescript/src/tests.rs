@@ -1176,3 +1176,69 @@ export class Sub extends Base {
     let said = format!("{:?}", out.project_diagnostics);
     assert!(said.contains("Nope"), "{said}");
 }
+
+/// What a new module would change.
+#[test]
+fn looks_for_new_files() {
+    let dir = site(
+        "looks",
+        &[
+            ("src/index.ts", ""),
+            ("src/io/deep/read.ts", ""),
+            ("src/node_modules/x/index.ts", ""),
+        ],
+    );
+    let entries: Vec<Entry> = serde_json::from_value(json!(["src", "later"])).unwrap();
+    let mut found = extract(&entries, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    found.looked_for.sort();
+    assert_eq!(found.looked_for, ["later", "src", "src/io", "src/io/deep"]);
+}
+
+#[tokio::test]
+async fn generates_pages() {
+    let dir = site(
+        "pages",
+        &[
+            (
+                "src/shapes.ts",
+                "/** A circle, see {@link area}. */\nexport class Circle {}\n/** Its area. */\nexport function area(): void {}\n",
+            ),
+            (
+                "src/io/read.ts",
+                "/** Reads. */\nexport function read(): void {}\n",
+            ),
+        ],
+    );
+    let settings = json!({"paths": ["src"], "pages": {"root": "api", "split": "class"}});
+    let out = build_in(Some(&dir), settings, &[]).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.project_diagnostics.is_empty(),
+        "{:?}",
+        out.project_diagnostics
+    );
+    let mut sources: Vec<&str> = Vec::new();
+    for (doc, diagnostics) in &out.documents {
+        assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
+        sources.push(&doc.source);
+    }
+    assert_eq!(
+        sources,
+        [
+            "api/index.md",
+            "api/io/read/index.md",
+            "api/shapes/index.md",
+            "api/shapes/Circle.md",
+        ]
+    );
+    let links: Vec<&str> = out.documents[3]
+        .0
+        .descendants()
+        .filter_map(|n| match n {
+            Node::Link(l) => Some(l.url.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links, ["index.md#ts.shapes.area"]);
+}

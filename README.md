@@ -77,6 +77,27 @@ export class Circle extends Shape {
 It takes the text, `@remarks`, the parameters and the return value. What
 the comment says itself of a parameter or the return value stands.
 
+## Generated pages
+
+With the setting `pages`, the plugin makes the pages of the API:
+
+```toml
+paths = ["src"]
+
+[pages]
+root = "api"             # required: the directory of the pages
+split = "class"          # a page per module (default), class or item
+markup = "md"            # of the built-in templates, or "rst"
+templates = "templates"  # a directory of your own Jinja templates
+exclude = ["internal/**"]
+```
+
+The module `io/read` is on `api/io/read/index`, and with `split = "class"`
+its class `Reader` on `api/io/read/Reader`. A template places items
+with the auto directives: `{{ auto(item) }}`. A page you write at the path
+of a generated one takes its place, and links to an item go to the written
+page that places it.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-typescript` executable is
