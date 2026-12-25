@@ -611,6 +611,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lsdocs-apidoc"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a2edadd00e58d26f6ed44f14f5754337414a0ff0"
 dependencies = [
  "serde",
 ]
@@ -618,6 +619,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-apidoc-plugin"
 version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-apidoc?branch=main#a2edadd00e58d26f6ed44f14f5754337414a0ff0"
 dependencies = [
  "lsdocs-apidoc",
  "lsdocs-plugin-sdk",
