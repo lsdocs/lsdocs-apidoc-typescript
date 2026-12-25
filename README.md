@@ -39,7 +39,7 @@ groups = { helpers = ["shapes.to*"] }
 ```markdown
 :::{ts:auto-class} shapes.Square
 :with-summary:
-:dialect-preset: google
+:dialect-preset: doxygen
 :::
 ```
 
@@ -56,7 +56,7 @@ The setting `auto_directive_defaults` gives them another default:
 ```toml
 [auto_directive_defaults]
 with-summary = true
-dialect-preset = "google"
+dialect-preset = "doxygen"
 ```
 
 `:no-summary:` and `:with-members:` deviate from it on one directive.
