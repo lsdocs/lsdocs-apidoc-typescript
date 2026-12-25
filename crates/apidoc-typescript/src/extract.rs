@@ -25,6 +25,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::aliases::Specifiers;
 use crate::imports;
+use crate::names::Names;
 
 /// Values longer than this are cut (`...`).
 const MAX_VALUE: usize = 80;
@@ -282,6 +283,9 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
     if run.cancelled() {
         return Err("cancelled".into());
     }
+    for module in &mut modules {
+        drop_files(&mut module.item);
+    }
     // Where the files would be that are exported from, but are not there:
     // they are read once they are. What would be read in place of one shows
     // in the list of its directory.
@@ -346,6 +350,20 @@ pub(crate) fn extract(entries: &[Entry], root: &Path, run: &Run) -> Result<Found
         .map(|m| m.item)
         .collect();
     Ok(found)
+}
+
+/// Drops the links in the signatures of `item` and all it holds to what is
+/// in a file that is not documented.
+fn drop_files(item: &mut Item) {
+    if let Some(signature) = &mut item.signature {
+        signature.links.retain(|link| {
+            let module = link.target.first().map_or("", String::as_str);
+            !imports::is_relative(module) && !Path::new(module).is_absolute()
+        });
+    }
+    for one in item.overloads.iter_mut().chain(&mut item.members) {
+        drop_files(one);
+    }
 }
 
 /// The path of a file, to tell files apart by.
@@ -463,10 +481,12 @@ fn module_file(
             docs.insert(comment.attached_to, doc_of(&source, start, end, |_| false));
         }
     }
+    let body = &parsed.program.body;
     let cx = Cx {
         source: &source,
         file: shown,
         docs,
+        names: Names::read(&parsed.program),
     };
     let mut item = Item::new(ItemKind::Module, vec![module.clone()]);
     item.location = Some(Location {
@@ -494,8 +514,8 @@ fn module_file(
             item.docs_nodes = doc.nodes;
         }
     }
-    let body = &parsed.program.body;
     item.members = cx.statements(body, std::slice::from_ref(&module));
+    cx.names.link(&mut item);
     let members = &item.members;
     let imports = imports::read(
         &cx,
@@ -803,6 +823,7 @@ pub(crate) struct Cx<'s> {
     source: &'s str,
     file: &'s str,
     docs: BTreeMap<u32, Doc>,
+    names: Names,
 }
 
 impl Cx<'_> {
@@ -812,10 +833,12 @@ impl Cx<'_> {
 
     /// Text with whitespace runs (newlines too) made single spaces.
     fn flat(&self, span: Span) -> String {
-        self.text(span)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+        flat(&self.text(span))
+    }
+
+    /// [`Self::flat`], of a type, with the names in it marked.
+    fn ty(&self, span: Span) -> String {
+        flat(&self.names.marked(self.source, span))
     }
 
     fn short(&self, span: Span) -> String {
@@ -831,7 +854,7 @@ impl Cx<'_> {
         &self,
         a: &Option<oxc_allocator::Box<'_, TSTypeAnnotation<'_>>>,
     ) -> Option<String> {
-        a.as_ref().map(|a| self.flat(a.type_annotation.span()))
+        a.as_ref().map(|a| self.ty(a.type_annotation.span()))
     }
 
     fn generics(
@@ -839,7 +862,7 @@ impl Cx<'_> {
         t: &Option<oxc_allocator::Box<'_, TSTypeParameterDeclaration<'_>>>,
     ) -> Vec<String> {
         t.as_ref()
-            .map(|t| t.params.iter().map(|p| self.flat(p.span)).collect())
+            .map(|t| t.params.iter().map(|p| self.ty(p.span)).collect())
             .unwrap_or_default()
     }
 
@@ -971,11 +994,12 @@ impl Cx<'_> {
                     doc_at,
                 );
                 let generics = self.generics(&t.type_parameters);
-                item.ty = Some(self.flat(t.type_annotation.span()));
+                let span = t.type_annotation.span();
+                let flat = self.ty(span);
+                item.ty = Some(flat.clone());
                 // Long types keep their own lines, as written.
-                let flat = self.flat(t.type_annotation.span());
-                let shown = if flat.len() > 100 {
-                    dedent(&self.text(t.type_annotation.span()))
+                let shown = if self.flat(span).len() > 100 {
+                    dedent(&self.names.marked(self.source, span))
                 } else {
                     flat
                 };
@@ -1119,7 +1143,7 @@ impl Cx<'_> {
             doc_at,
         );
         let generics = self.generics(&i.type_parameters);
-        item.bases = i.extends.iter().map(|e| self.flat(e.span)).collect();
+        item.bases = i.extends.iter().map(|e| self.ty(e.span)).collect();
         item.signature = Some(interface_signature(
             i.id.name.as_str(),
             generics,
@@ -1193,7 +1217,7 @@ impl Cx<'_> {
             TSSignature::TSCallSignatureDeclaration(c) => {
                 let mut item = self.item(ItemKind::Method, scope, "(call)", c.span, c.span.start);
                 item.signature = Some(Signature {
-                    text: Some(self.flat(c.span).trim_end_matches([';', ',']).to_owned()),
+                    text: Some(self.ty(c.span).trim_end_matches([';', ',']).to_owned()),
                     ..self.signature("", "", &c.type_parameters, &c.params, &c.return_type)
                 });
                 Some(item)
@@ -1201,13 +1225,13 @@ impl Cx<'_> {
             TSSignature::TSConstructSignatureDeclaration(c) => {
                 let mut item = self.item(ItemKind::Constructor, scope, "new", c.span, c.span.start);
                 item.signature = Some(Signature {
-                    text: Some(self.flat(c.span).trim_end_matches([';', ',']).to_owned()),
+                    text: Some(self.ty(c.span).trim_end_matches([';', ',']).to_owned()),
                     ..self.signature("", "", &c.type_parameters, &c.params, &c.return_type)
                 });
                 Some(item)
             }
             TSSignature::TSIndexSignature(s) => {
-                let text = self.flat(s.span).trim_end_matches([';', ',']).to_owned();
+                let text = self.ty(s.span).trim_end_matches([';', ',']).to_owned();
                 let mut item = self.item(ItemKind::Field, scope, INDEX, s.span, s.span.start);
                 item.signature = Some(Signature {
                     text: Some(text),
@@ -1287,8 +1311,8 @@ impl Cx<'_> {
             generics,
             params: list,
             returns,
-            modifiers: Vec::new(),
             text: Some(text),
+            ..Signature::default()
         }
     }
 
@@ -1314,15 +1338,15 @@ impl Cx<'_> {
         }
         text.push_str(&format!("class {name}{}", angle(&generics)));
         if let Some(heritage) = &c.heritage {
-            let base = self.flat(heritage.expression.span());
+            let base = self.ty(heritage.expression.span());
             let base = match &heritage.type_arguments {
-                Some(args) => format!("{base}{}", self.flat(args.span)),
+                Some(args) => format!("{base}{}", self.ty(args.span)),
                 None => base,
             };
             text.push_str(&format!(" extends {base}"));
             item.bases.push(base);
         }
-        let implements: Vec<String> = c.implements.iter().map(|i| self.flat(i.span)).collect();
+        let implements: Vec<String> = c.implements.iter().map(|i| self.ty(i.span)).collect();
         if !implements.is_empty() {
             text.push_str(&format!(" implements {}", implements.join(", ")));
             item.bases.extend(implements);
@@ -1473,11 +1497,12 @@ pub(crate) fn rename(item: &mut Item, name: &str) {
     // After the keyword, which may be the name of a type too.
     let overloads = item.overloads.iter_mut().map(|o| &mut o.signature);
     for signature in std::iter::once(&mut item.signature).chain(overloads) {
-        if let Some(text) = signature.as_mut().and_then(|s| s.text.as_mut())
+        if let Some(signature) = signature
+            && let Some(text) = &signature.text
             && let Some(keyword) = text.find(' ')
             && let Some(at) = word(&text[keyword..], &old).map(|at| keyword + at)
         {
-            text.replace_range(at..at + old.len(), name);
+            signature.replace(at..at + old.len(), name);
         }
     }
     if item.kind == ItemKind::Namespace {
@@ -1805,6 +1830,10 @@ fn dedent(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn angle(generics: &[String]) -> String {

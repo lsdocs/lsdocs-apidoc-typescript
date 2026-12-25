@@ -121,6 +121,12 @@ command = ["lsdocs-apidoc-typescript", "run-plugin"]
 It has no commands; `--version` prints the plugin's version and protocol
 version. It needs nothing besides itself at run time.
 
+## Types in signatures
+
+The types a signature names (and the values after `typeof`) are links to
+where they are documented, by whatever name a module imports them. A type
+that is not documented stays text, unless an inventory ext-ref reads has it.
+
 ## Known limitations
 
 - A directory in `paths` must not hold the output directory (as `"."` does):

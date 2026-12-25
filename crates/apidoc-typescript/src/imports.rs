@@ -67,7 +67,7 @@ pub(crate) fn exported_names(body: &[Statement<'_>]) -> BTreeMap<String, Exporte
 }
 
 /// The names `declaration` declares.
-fn declared_names(declaration: &Declaration<'_>) -> Vec<String> {
+pub(crate) fn declared_names(declaration: &Declaration<'_>) -> Vec<String> {
     let name = match declaration {
         Declaration::VariableDeclaration(v) => {
             return v
