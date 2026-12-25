@@ -319,3 +319,99 @@ async fn placed_types_are_links() {
         ]
     );
 }
+
+/// The names of a type that are its own are no links, wherever they are.
+#[test]
+fn own_names_of_types_are_no_links() {
+    let source = r#"
+export interface P {}
+export const b = 1;
+export type Params<T> = T extends (...args: infer P) => any ? P : never;
+export type New<T> = T extends new () => infer P ? P : P;
+export type Method<T> = T extends { m(a: infer P): void } ? P : never;
+export type Mapped<T> = T extends { [K in keyof T]: infer P } ? P : never;
+export function f(a: typeof b, b: P): typeof b {}
+export function g(a: typeof b, w: typeof window): void {}
+"#;
+    let items = items("sl-own", &[("src/a.ts", source)]);
+    let links = |path: &str| links(&items, path);
+    let p = "P: type a.P";
+    for name in ["Params", "Method", "Mapped"] {
+        assert_eq!(links(&format!("a.{name}")), [""; 0], "{name}");
+    }
+    // Not inferred in the last branch.
+    assert_eq!(links("a.New"), [p]);
+    assert_eq!(links("a.f"), [p]);
+    assert_eq!(links("a.g"), ["b: obj a.b"]);
+}
+
+/// A name is what the source declares by it, not what is documented by it.
+#[test]
+fn names_are_those_of_the_source() {
+    let items = items(
+        "sl-source",
+        &[
+            (
+                "src/a.ts",
+                r#"
+interface MyDate {}
+export { MyDate as Date };
+export function f(d: Date, m: MyDate): Promise<void> {}
+export interface X {}
+export namespace N {
+  interface X {}
+  interface Z {}
+  export { X as Y, Z as W };
+  export type T = X | Z;
+}
+export class Shape { Point: string }
+export interface Point {}
+export namespace Shape { export type T = Point }
+export const Event = 1;
+export function on(e: Event): void {}
+export namespace Q { export interface R {} }
+import QR = Q.R;
+import Q2 = Q;
+import Loop = Loop2;
+import Loop2 = Loop;
+export type Aliased = QR | Q2.R | Loop;
+"#,
+            ),
+            (
+                "src/Window.ts",
+                "export function on(e: Window, t: typeof Window): void {}\n",
+            ),
+        ],
+    );
+    let links = |path: &str| links(&items, path);
+    assert_eq!(
+        links("a.f"),
+        [
+            "Date: type Date",
+            "MyDate: type a.Date",
+            "Promise: type Promise"
+        ]
+    );
+    assert_eq!(links("a.N.T"), ["X: type a.N.Y", "Z: type a.N.W"]);
+    assert_eq!(links("a.Shape.T"), ["Point: type a.Point"]);
+    assert_eq!(links("a.on"), ["Event: type Event"]);
+    assert_eq!(links("a.Aliased"), ["QR: type a.Q.R", "Q2.R: obj a.Q.R"]);
+    // The role takes no module.
+    assert_eq!(links("Window.on"), ["Window: type Window"]);
+}
+
+/// What a module only passes on has no name in it.
+#[test]
+fn names_passed_on_are_not_the_modules() {
+    let items = items(
+        "sl-passed",
+        &[
+            (
+                "src/a.ts",
+                "interface P {}\nexport { P as Q } from './b';\nexport { P };\nexport function f(p: P, q: Q): void {}\n",
+            ),
+            ("src/b.ts", "export interface P {}\n"),
+        ],
+    );
+    assert_eq!(links(&items, "a.f"), ["P: type a.P", "Q: type Q"]);
+}

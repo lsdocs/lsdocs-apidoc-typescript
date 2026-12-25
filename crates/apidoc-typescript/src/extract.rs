@@ -515,7 +515,7 @@ fn module_file(
         }
     }
     item.members = cx.statements(body, std::slice::from_ref(&module));
-    cx.names.link(&mut item, &imports::locals(body));
+    cx.names.link(&mut item);
     let members = &item.members;
     let imports = imports::read(
         &cx,

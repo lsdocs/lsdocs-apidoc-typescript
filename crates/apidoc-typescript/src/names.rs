@@ -1,16 +1,21 @@
 //! The names types are made of, and what they stand for.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use lsdocs_apidoc::Item;
 use lsdocs_apidoc::marks::{linked, mark, plain};
 use oxc_ast::ast::{
-    BindingIdentifier, ClassHeritage, Expression, Program, TSMappedType, TSNamespaceDeclaration,
-    TSTypeName, TSTypeParameter, TSTypeParameterDeclaration, TSTypeQuery, TSTypeQueryExprName,
+    BindingIdentifier, ClassHeritage, Declaration, ExportDefaultDeclarationKind, Expression,
+    FormalParameters, ImportDeclarationSpecifier, Program, Statement, TSInferType, TSMappedType,
+    TSModuleReference, TSNamespaceDeclaration, TSNamespaceDeclarationBody, TSTypeName,
+    TSTypeParameterDeclaration, TSTypeQuery, TSTypeQueryExprName,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
+
+use crate::extract::binding_name;
+use crate::imports::{declared_names, exported_names};
 
 /// A name in a type.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,14 +28,108 @@ struct Name {
     value: bool,
 }
 
-/// The names a module has.
+/// What a module or a namespace declares, by the names it has there.
 #[derive(Debug, Default)]
-pub(crate) struct Locals {
-    /// What its items are documented as, by their names in it, if that is
-    /// another one.
-    pub documented: BTreeMap<String, String>,
-    /// Those of its imports.
-    pub imported: BTreeSet<String>,
+struct Level {
+    /// Types, values and what holds names (`N` in `N.X`), and those of its
+    /// imports, which may be any.
+    types: BTreeSet<String>,
+    values: BTreeSet<String>,
+    spaces: BTreeSet<String>,
+    imported: BTreeSet<String>,
+    /// What stands for something else: `import X = N.X`.
+    aliases: BTreeMap<String, Vec<String>>,
+    /// The names its items are documented by, if they are others.
+    documented: BTreeMap<String, String>,
+}
+
+impl Level {
+    /// Adds what `body` declares.
+    fn read(&mut self, body: &[Statement<'_>]) {
+        for (local, how) in exported_names(body) {
+            if local != how.name {
+                self.documented.insert(local, how.name);
+            }
+        }
+        for statement in body {
+            match statement {
+                Statement::ExportDeclaration(e) => self.declare(&e.declaration),
+                Statement::ExportDefaultDeclaration(e) => {
+                    let (id, is_type) = match &e.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(f) => (&f.id, false),
+                        ExportDefaultDeclarationKind::ClassDeclaration(c) => (&c.id, true),
+                        // Documented by its own name.
+                        ExportDefaultDeclarationKind::TSInterfaceDeclaration(i) => {
+                            self.types.insert(i.id.name.to_string());
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let Some(id) = id else {
+                        continue;
+                    };
+                    let name = id.name.to_string();
+                    self.documented
+                        .entry(name.clone())
+                        .or_insert_with(|| "default".to_owned());
+                    if is_type {
+                        self.types.insert(name.clone());
+                    }
+                    self.values.insert(name);
+                }
+                Statement::ImportDeclaration(i) => {
+                    let names = i.specifiers.iter().flatten().map(|s| match s {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => &s.local,
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => &s.local,
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => &s.local,
+                    });
+                    self.imported.extend(names.map(|n| n.name.to_string()));
+                }
+                Statement::TSImportEqualsDeclaration(i) => {
+                    let name = i.id.name.to_string();
+                    let parts = match &i.module_reference {
+                        TSModuleReference::IdentifierReference(i) => Some(vec![i.name.to_string()]),
+                        TSModuleReference::QualifiedName(q) => parts_of(&q.left)
+                            .map(|left| [left, vec![q.right.name.to_string()]].concat()),
+                        TSModuleReference::ExternalModuleReference(_) => None,
+                    };
+                    if let Some(parts) = parts {
+                        self.aliases.insert(name, parts);
+                    } else {
+                        self.imported.insert(name);
+                    }
+                }
+                other => {
+                    if let Some(declaration) = other.as_declaration() {
+                        self.declare(declaration);
+                    }
+                }
+            }
+        }
+    }
+
+    fn declare(&mut self, declaration: &Declaration<'_>) {
+        let (is_type, is_value, is_space) = match declaration {
+            Declaration::ClassDeclaration(_) => (true, true, false),
+            Declaration::TSEnumDeclaration(_) => (true, true, true),
+            Declaration::TSNamespaceDeclaration(_) => (false, true, true),
+            Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_) => {
+                (true, false, false)
+            }
+            _ => (false, true, false),
+        };
+        for name in declared_names(declaration) {
+            for (is, names) in [
+                (is_type, &mut self.types),
+                (is_value, &mut self.values),
+                (is_space, &mut self.spaces),
+            ] {
+                if is {
+                    names.insert(name.clone());
+                }
+            }
+        }
+    }
 }
 
 /// The names in the types of a file that stand for something declared
@@ -40,12 +139,16 @@ pub(crate) struct Names {
     all: Vec<Name>,
     /// Where they are (start and end) and which each is.
     places: BTreeMap<u32, (u32, usize)>,
+    /// What the module declares (by an empty path) and its namespaces, by
+    /// the names they have in it.
+    levels: BTreeMap<Vec<String>, Level>,
 }
 
 impl Names {
     /// Those of `program`.
     pub fn read(program: &Program<'_>) -> Self {
         let mut reader = Reader::default();
+        reader.names.level(&[]).read(&program.body);
         reader.visit_program(program);
         reader.names
     }
@@ -67,71 +170,83 @@ impl Names {
         out
     }
 
+    /// What `namespace` declares.
+    fn level(&mut self, namespace: &[String]) -> &mut Level {
+        self.levels.entry(namespace.to_vec()).or_default()
+    }
+
     /// Makes the marked names in the signatures of `module` and all it holds
     /// links, and takes the marks off the rest.
-    pub fn link(&self, module: &mut Item, locals: &Locals) {
-        let mut paths = HashSet::new();
-        for item in module.walk() {
-            paths.insert(item.path.clone());
-        }
-        let base = module.path.clone();
-        let targets: Vec<(Vec<String>, String)> = self
+    pub fn link(&self, module: &mut Item) {
+        let targets: Vec<Option<(Vec<String>, String)>> = self
             .all
             .iter()
             .map(|name| {
                 // `Kind.Circle` may be a member of an enum.
                 let any = name.value || name.parts.len() > 1;
                 let role = if any { "obj" } else { "type" };
-                (path_of(name, &base, &paths, locals), role.to_owned())
+                let path = self.path_of(name, &module.path, MAX_ALIASES)?;
+                Some((path, role.to_owned()))
             })
             .collect();
         settle(module, &targets);
     }
+
+    /// The path of what `name` stands for in the module at `module`: what
+    /// the innermost namespace around it, or the module, has by its first
+    /// part. Else it is a global, of which only types are worth a link.
+    fn path_of(&self, name: &Name, module: &[String], aliases: usize) -> Option<Vec<String>> {
+        let first = name.parts.first()?;
+        for depth in (0..=name.within.len()).rev() {
+            let within = &name.within[..depth];
+            let Some(level) = self.levels.get(within) else {
+                continue;
+            };
+            if let Some(parts) = level.aliases.get(first) {
+                let stands_for = Name {
+                    parts: [parts, &name.parts[1..]].concat(),
+                    within: within.to_vec(),
+                    value: name.value,
+                };
+                return self.path_of(&stands_for, module, aliases.checked_sub(1)?);
+            }
+            let own = if name.value {
+                &level.values
+            } else if name.parts.len() > 1 {
+                &level.spaces
+            } else {
+                &level.types
+            };
+            let documented = own.contains(first);
+            if !documented && !level.imported.contains(first) {
+                continue;
+            }
+            let mut path = module.to_vec();
+            path.extend((0..depth).map(|i| self.documented(&within[..i], &within[i])));
+            path.push(match documented {
+                true => self.documented(within, first),
+                false => first.clone(),
+            });
+            path.extend_from_slice(&name.parts[1..]);
+            return Some(path);
+        }
+        (!name.value).then(|| name.parts.clone())
+    }
+
+    /// The name what `namespace` has as `name` is documented by.
+    fn documented(&self, namespace: &[String], name: &str) -> String {
+        let level = self.levels.get(namespace);
+        let other = level.and_then(|l| l.documented.get(name));
+        other.map_or_else(|| name.to_owned(), Clone::clone)
+    }
 }
 
-/// The path of what `name` stands for: of the innermost namespace around it
-/// that has its first part, or as the module has it; else it is a global.
-fn path_of(
-    name: &Name,
-    module: &[String],
-    paths: &HashSet<Vec<String>>,
-    locals: &Locals,
-) -> Vec<String> {
-    let of_module = |parts: &[String]| -> Vec<String> {
-        let mut path = module.to_vec();
-        path.extend_from_slice(parts);
-        if let Some(first) = path.get_mut(module.len())
-            && let Some(name) = locals.documented.get(first)
-        {
-            first.clone_from(name);
-        }
-        path
-    };
-    for depth in (1..=name.within.len()).rev() {
-        let mut path = of_module(&name.within[..depth]);
-        path.extend(name.parts.first().cloned());
-        if paths.contains(&path) {
-            path.extend(name.parts.iter().skip(1).cloned());
-            return path;
-        }
-    }
-    let path = of_module(&name.parts);
-    let own = paths.contains(&path[..(module.len() + 1).min(path.len())]);
-    if own
-        || name
-            .parts
-            .first()
-            .is_some_and(|n| locals.imported.contains(n))
-    {
-        path
-    } else {
-        name.parts.clone()
-    }
-}
+/// How many `import X = Y` are followed: they may stand for each other.
+const MAX_ALIASES: usize = 16;
 
 /// Turns the marks in `item` and all it holds into links, whose targets are
 /// those of the names.
-fn settle(item: &mut Item, targets: &[(Vec<String>, String)]) {
+fn settle(item: &mut Item, targets: &[Option<(Vec<String>, String)>]) {
     let clean = |text: &mut String| *text = plain(text);
     item.ty.iter_mut().for_each(clean);
     item.bases.iter_mut().for_each(clean);
@@ -142,7 +257,7 @@ fn settle(item: &mut Item, targets: &[(Vec<String>, String)]) {
             param.ty.iter_mut().for_each(clean);
         }
         if let Some(text) = &mut signature.text {
-            let (shown, links) = linked(text, |id| targets.get(id.parse::<usize>().ok()?).cloned());
+            let (shown, links) = linked(text, |id| targets.get(id.parse::<usize>().ok()?)?.clone());
             *text = shown;
             signature.links = links;
         }
@@ -157,6 +272,8 @@ fn settle(item: &mut Item, targets: &[(Vec<String>, String)]) {
 struct Scope {
     /// Whether a module or a namespace is it: its names are items.
     items: bool,
+    /// Whether it is a conditional type, which has what it infers.
+    conditional: bool,
     types: BTreeSet<String>,
     values: BTreeSet<String>,
 }
@@ -197,23 +314,29 @@ impl Reader {
     }
 
     fn add_type(&mut self, name: &TSTypeName<'_>, value: bool) {
-        let mut parts = Vec::new();
-        let mut left = name;
-        loop {
-            match left {
-                TSTypeName::IdentifierReference(i) => {
-                    parts.push(i.name.to_string());
-                    break;
-                }
-                TSTypeName::QualifiedName(q) => {
-                    parts.push(q.right.name.to_string());
-                    left = &q.left;
-                }
-                TSTypeName::ThisExpression(_) => return,
-            }
+        if let Some(parts) = parts_of(name) {
+            self.add(parts, name.span(), value);
         }
-        parts.reverse();
-        self.add(parts, name.span(), value);
+    }
+}
+
+/// The parts of a type's name; `None` for one of `this`.
+fn parts_of(name: &TSTypeName<'_>) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut left = name;
+    loop {
+        match left {
+            TSTypeName::IdentifierReference(i) => {
+                parts.push(i.name.to_string());
+                parts.reverse();
+                return Some(parts);
+            }
+            TSTypeName::QualifiedName(q) => {
+                parts.push(q.right.name.to_string());
+                left = &q.left;
+            }
+            TSTypeName::ThisExpression(_) => return None,
+        }
     }
 }
 
@@ -221,6 +344,7 @@ impl<'a> Visit<'a> for Reader {
     fn enter_scope(&mut self, flags: ScopeFlags, _: &std::cell::Cell<Option<ScopeId>>) {
         self.scopes.push(Scope {
             items: flags.intersects(ScopeFlags::Top | ScopeFlags::TsModuleBlock),
+            conditional: flags.contains(ScopeFlags::TsConditional),
             ..Scope::default()
         });
     }
@@ -244,11 +368,21 @@ impl<'a> Visit<'a> for Reader {
         walk::walk_ts_type_parameter_declaration(self, it);
     }
 
-    fn visit_ts_type_parameter(&mut self, it: &TSTypeParameter<'a>) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.types.insert(it.name.name.to_string());
+    fn visit_ts_infer_type(&mut self, it: &TSInferType<'a>) {
+        // Of the conditional type around it, not of a function's in that.
+        if let Some(scope) = self.scopes.iter_mut().rev().find(|s| s.conditional) {
+            scope.types.insert(it.type_parameter.name.name.to_string());
         }
-        walk::walk_ts_type_parameter(self, it);
+        walk::walk_ts_infer_type(self, it);
+    }
+
+    fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
+        // Each may name those after it.
+        if let Some(scope) = self.scopes.last_mut() {
+            let names = it.items.iter().filter_map(|p| binding_name(&p.pattern));
+            scope.values.extend(names.map(str::to_owned));
+        }
+        walk::walk_formal_parameters(self, it);
     }
 
     fn visit_ts_mapped_type(&mut self, it: &TSMappedType<'a>) {
@@ -262,6 +396,15 @@ impl<'a> Visit<'a> for Reader {
 
     fn visit_ts_namespace_declaration(&mut self, it: &TSNamespaceDeclaration<'a>) {
         self.within.push(it.id.name.to_string());
+        let level = self.names.level(&self.within);
+        match &it.body {
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => level.read(&block.body),
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => {
+                let name = inner.id.name.to_string();
+                level.values.insert(name.clone());
+                level.spaces.insert(name);
+            }
+        }
         walk::walk_ts_namespace_declaration(self, it);
         self.within.pop();
     }
