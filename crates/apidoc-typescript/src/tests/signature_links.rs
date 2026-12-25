@@ -342,7 +342,7 @@ export function g(a: typeof b, w: typeof window): void {}
     // Not inferred in the last branch.
     assert_eq!(links("a.New"), [p]);
     assert_eq!(links("a.f"), [p]);
-    assert_eq!(links("a.g"), ["b: obj a.b"]);
+    assert_eq!(links("a.g"), ["b: obj a.b", "window: obj window"]);
 }
 
 /// A name is what the source declares by it, not what is documented by it.
@@ -414,4 +414,32 @@ fn names_passed_on_are_not_the_modules() {
         ],
     );
     assert_eq!(links(&items, "a.f"), ["P: type a.P", "Q: type Q"]);
+}
+
+/// A default function and a type may have one name.
+#[test]
+fn default_functions_do_not_hide_types() {
+    let source = "export interface Button {}\nexport default function Button(p: Button): void {}\nexport function use(b: typeof Button): void {}\n";
+    let items = items("sl-default", &[("src/a.ts", source)]);
+    assert_eq!(links(&items, "a.default"), ["Button: type a.Button"]);
+    assert_eq!(links(&items, "a.use"), ["Button: obj a.default"]);
+}
+
+#[test]
+fn exported_aliases_and_other_modules_bodies() {
+    let source = r#"
+export interface X {}
+export interface E {}
+export namespace N { export interface X {} }
+export namespace M { export import X = N.X; export type U = X }
+export namespace J { export type T = E }
+declare module "x" { namespace J { interface E {} } }
+declare global { namespace J { interface E {} } }
+export function f(a: typeof c, { c }: E): void {}
+export const c = 1;
+"#;
+    let items = items("sl-bodies", &[("src/a.ts", source)]);
+    assert_eq!(links(&items, "a.M.U"), ["X: type a.N.X"]);
+    assert_eq!(links(&items, "a.J.T"), ["E: type a.E"]);
+    assert_eq!(links(&items, "a.f"), ["E: type a.E"]);
 }

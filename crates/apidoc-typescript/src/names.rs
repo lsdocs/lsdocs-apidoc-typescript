@@ -6,15 +6,15 @@ use lsdocs_apidoc::Item;
 use lsdocs_apidoc::marks::{linked, mark, plain};
 use oxc_ast::ast::{
     BindingIdentifier, ClassHeritage, Declaration, ExportDefaultDeclarationKind, Expression,
-    FormalParameters, ImportDeclarationSpecifier, Program, Statement, TSInferType, TSMappedType,
-    TSModuleReference, TSNamespaceDeclaration, TSNamespaceDeclarationBody, TSTypeName,
-    TSTypeParameterDeclaration, TSTypeQuery, TSTypeQueryExprName,
+    FormalParameters, ImportDeclarationSpecifier, Program, Statement, TSExternalModuleDeclaration,
+    TSGlobalDeclaration, TSImportEqualsDeclaration, TSInferType, TSMappedType, TSModuleReference,
+    TSNamespaceDeclaration, TSNamespaceDeclarationBody, TSTypeName, TSTypeParameterDeclaration,
+    TSTypeQuery, TSTypeQueryExprName,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
-use crate::extract::binding_name;
 use crate::imports::{declared_names, exported_names};
 
 /// A name in a type.
@@ -41,14 +41,17 @@ struct Level {
     aliases: BTreeMap<String, Vec<String>>,
     /// The names its items are documented by, if they are others.
     documented: BTreeMap<String, String>,
+    /// The function documented as `default`: a type may have its name too.
+    default_function: Option<String>,
 }
 
 impl Level {
     /// Adds what `body` declares.
     fn read(&mut self, body: &[Statement<'_>]) {
-        for (local, how) in exported_names(body) {
-            if local != how.name {
-                self.documented.insert(local, how.name);
+        let exported = exported_names(body);
+        for (local, how) in &exported {
+            if *local != how.name {
+                self.documented.insert(local.clone(), how.name.clone());
             }
         }
         for statement in body {
@@ -69,11 +72,15 @@ impl Level {
                         continue;
                     };
                     let name = id.name.to_string();
-                    self.documented
-                        .entry(name.clone())
-                        .or_insert_with(|| "default".to_owned());
+                    // `export { name }` documents it by its own.
+                    let own = exported.get(&name).is_some_and(|e| e.apart);
                     if is_type {
+                        if !own {
+                            self.documented.insert(name.clone(), "default".to_owned());
+                        }
                         self.types.insert(name.clone());
+                    } else if !own {
+                        self.default_function = Some(name.clone());
                     }
                     self.values.insert(name);
                 }
@@ -85,20 +92,7 @@ impl Level {
                     });
                     self.imported.extend(names.map(|n| n.name.to_string()));
                 }
-                Statement::TSImportEqualsDeclaration(i) => {
-                    let name = i.id.name.to_string();
-                    let parts = match &i.module_reference {
-                        TSModuleReference::IdentifierReference(i) => Some(vec![i.name.to_string()]),
-                        TSModuleReference::QualifiedName(q) => parts_of(&q.left)
-                            .map(|left| [left, vec![q.right.name.to_string()]].concat()),
-                        TSModuleReference::ExternalModuleReference(_) => None,
-                    };
-                    if let Some(parts) = parts {
-                        self.aliases.insert(name, parts);
-                    } else {
-                        self.imported.insert(name);
-                    }
-                }
+                Statement::TSImportEqualsDeclaration(i) => self.import(i),
                 other => {
                     if let Some(declaration) = other.as_declaration() {
                         self.declare(declaration);
@@ -108,7 +102,27 @@ impl Level {
         }
     }
 
+    /// Adds the name `import X = ...` declares.
+    fn import(&mut self, i: &TSImportEqualsDeclaration<'_>) {
+        let name = i.id.name.to_string();
+        let parts = match &i.module_reference {
+            TSModuleReference::IdentifierReference(i) => Some(vec![i.name.to_string()]),
+            TSModuleReference::QualifiedName(q) => {
+                parts_of(&q.left).map(|left| [left, vec![q.right.name.to_string()]].concat())
+            }
+            TSModuleReference::ExternalModuleReference(_) => None,
+        };
+        if let Some(parts) = parts {
+            self.aliases.insert(name, parts);
+        } else {
+            self.imported.insert(name);
+        }
+    }
+
     fn declare(&mut self, declaration: &Declaration<'_>) {
+        if let Declaration::TSImportEqualsDeclaration(i) = declaration {
+            return self.import(i);
+        }
         let (is_type, is_value, is_space) = match declaration {
             Declaration::ClassDeclaration(_) => (true, true, false),
             Declaration::TSEnumDeclaration(_) => (true, true, true),
@@ -194,7 +208,7 @@ impl Names {
 
     /// The path of what `name` stands for in the module at `module`: what
     /// the innermost namespace around it, or the module, has by its first
-    /// part. Else it is a global, of which only types are worth a link.
+    /// part. Else it is a global.
     fn path_of(&self, name: &Name, module: &[String], aliases: usize) -> Option<Vec<String>> {
         let first = name.parts.first()?;
         for depth in (0..=name.within.len()).rev() {
@@ -222,22 +236,32 @@ impl Names {
                 continue;
             }
             let mut path = module.to_vec();
-            path.extend((0..depth).map(|i| self.documented(&within[..i], &within[i])));
+            path.extend((0..depth).map(|i| self.documented(&within[..i], &within[i], false)));
+            let is_type = !name.value && name.parts.len() == 1;
             path.push(match documented {
-                true => self.documented(within, first),
+                true => self.documented(within, first, is_type),
                 false => first.clone(),
             });
             path.extend_from_slice(&name.parts[1..]);
             return Some(path);
         }
-        (!name.value).then(|| name.parts.clone())
+        // Any role finds the module itself by its name.
+        (!name.value || name.parts != module).then(|| name.parts.clone())
     }
 
-    /// The name what `namespace` has as `name` is documented by.
-    fn documented(&self, namespace: &[String], name: &str) -> String {
-        let level = self.levels.get(namespace);
-        let other = level.and_then(|l| l.documented.get(name));
-        other.map_or_else(|| name.to_owned(), Clone::clone)
+    /// The name what `namespace` has as `name`, a type or not, is
+    /// documented by.
+    fn documented(&self, namespace: &[String], name: &str, is_type: bool) -> String {
+        let Some(level) = self.levels.get(namespace) else {
+            return name.to_owned();
+        };
+        match level.documented.get(name) {
+            Some(other) => other.clone(),
+            None if !is_type && level.default_function.as_deref() == Some(name) => {
+                "default".to_owned()
+            }
+            None => name.to_owned(),
+        }
     }
 }
 
@@ -379,8 +403,12 @@ impl<'a> Visit<'a> for Reader {
     fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
         // Each may name those after it.
         if let Some(scope) = self.scopes.last_mut() {
-            let names = it.items.iter().filter_map(|p| binding_name(&p.pattern));
-            scope.values.extend(names.map(str::to_owned));
+            for param in &it.items {
+                let names = param.pattern.get_binding_identifiers();
+                scope
+                    .values
+                    .extend(names.iter().map(|n| n.name.to_string()));
+            }
         }
         walk::walk_formal_parameters(self, it);
     }
@@ -408,6 +436,12 @@ impl<'a> Visit<'a> for Reader {
         walk::walk_ts_namespace_declaration(self, it);
         self.within.pop();
     }
+
+    /// What is in it is another module's.
+    fn visit_ts_external_module_declaration(&mut self, _: &TSExternalModuleDeclaration<'a>) {}
+
+    /// As above: it is every module's.
+    fn visit_ts_global_declaration(&mut self, _: &TSGlobalDeclaration<'a>) {}
 
     fn visit_ts_type_name(&mut self, it: &TSTypeName<'a>) {
         self.add_type(it, false);
