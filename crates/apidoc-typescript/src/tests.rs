@@ -2,6 +2,7 @@
 
 mod aliases;
 mod reexports;
+mod signature_links;
 
 use std::path::PathBuf;
 

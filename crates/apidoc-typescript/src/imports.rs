@@ -12,6 +12,7 @@ use oxc_ast::ast::{
 use oxc_span::Span;
 
 use crate::extract::{Cx, binding_name, export_name, namespace_signature, normalise, root_of};
+use crate::names::Locals;
 
 /// How a module exports something it declares.
 pub(crate) struct Exported {
@@ -63,6 +64,50 @@ pub(crate) fn exported_names(body: &[Statement<'_>]) -> BTreeMap<String, Exporte
             _ => {}
         }
     }
+    out
+}
+
+/// The names `body`, a module's, has.
+pub(crate) fn locals(body: &[Statement<'_>]) -> Locals {
+    let mut out = Locals {
+        documented: exported_names(body)
+            .into_iter()
+            .map(|(local, how)| (local, how.name))
+            .collect(),
+        ..Locals::default()
+    };
+    for statement in body {
+        match statement {
+            Statement::ExportDefaultDeclaration(e) => {
+                let id = match &e.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => &f.id,
+                    ExportDefaultDeclarationKind::ClassDeclaration(c) => &c.id,
+                    _ => continue,
+                };
+                if let Some(id) = id {
+                    out.documented
+                        .entry(id.name.to_string())
+                        .or_insert_with(|| "default".to_owned());
+                }
+            }
+            Statement::ImportDeclaration(i) => {
+                let names = i.specifiers.iter().flatten().map(|s| match s {
+                    ImportDeclarationSpecifier::ImportSpecifier(s) => &s.local,
+                    ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => &s.local,
+                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => &s.local,
+                });
+                out.imported.extend(names.map(|n| n.name.to_string()));
+            }
+            Statement::TSImportEqualsDeclaration(i) => {
+                out.imported.insert(i.id.name.to_string());
+            }
+            _ => {}
+        }
+    }
+    // What is imported and exported by another name.
+    let imported = &out.imported;
+    out.documented
+        .retain(|local, name| local != name && !imported.contains(local));
     out
 }
 
