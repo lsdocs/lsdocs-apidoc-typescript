@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod aliases;
+mod own_names;
 mod reexports;
 mod signature_links;
 
