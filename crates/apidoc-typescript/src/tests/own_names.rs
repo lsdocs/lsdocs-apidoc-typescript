@@ -14,7 +14,7 @@ fn marked(items: &[Item]) -> Vec<String> {
     let all = items.iter().flat_map(Item::walk);
     all.map(|item| {
         let mut text = TypeScript.signature(item);
-        if let Some([start, end]) = TypeScript.signature_name(item) {
+        for [start, end] in TypeScript.signature_names(item).into_iter().rev() {
             text.insert(end as usize, ']');
             text.insert(start as usize, '[');
         }
@@ -34,6 +34,10 @@ export class Circle extends Base<Circle> {
   get area(): number { return 0; }
   /** E. */
   $size?: number;
+  /** R. */
+  readonly readonly: boolean;
+  /** S. */
+  static static(): void;
 }
 /** F. */
 export interface Options {
@@ -73,6 +77,8 @@ fn the_own_name_is_marked() {
             "static [of](of: Circle): Circle",
             "get [area](): number",
             "[$size]?: number",
+            "readonly [readonly]: boolean",
+            "static [static](): void",
             "interface [Options]",
             "[a-key]: Options",
             "readonly [key: string]: unknown",
